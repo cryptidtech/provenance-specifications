@@ -1,5 +1,5 @@
 # Very Long-Lived Address (VLAD) Specification
-**Version: 1.0.0** \
+**Version: 1.1.0** \
 **Status: Stable** \
 © 2024–2026 Cryptid Technologies, Inc.
 
@@ -65,8 +65,11 @@ systems. It is a multiformat-encoded combined `Multisig` whose message holds
 the binary WASM bytecode of a first-lock script and whose signature is over
 that bytecode, made by an ephemeral key pair.
 
-The VLAD is content-addressed by the Blake3 hash of its own bytes, making it
-impractical to forge and independent of any particular key. The ephemeral
+The VLAD binds to its first-lock script through its signature: the
+ephemeral combined signature is over the WASM bytes of the first-lock
+script, which makes the identifier impractical to forge and independent
+of any particular key. The VLAD carries no content address and no hash
+over its own bytes; the VLAD's byte form is the identifier. The ephemeral
 private key is destroyed after it signs the VLAD and the genesis entry of the
 provenance log. This makes the VLAD permanent and unforgeable.
 
@@ -76,6 +79,13 @@ This specification (v1.0.0) defines the `Vlad(Multisig)` construction. It
 replaces the earlier v0.0.1 pre-draft, which described a
 `0x8724 <nonce> <cid>` tuple structure. The tuple structure is obsolete. The
 current structure is a combined `Multisig` prefixed by the VLAD sigil.
+
+Version 1.1.0 amends the security statements. The VLAD's binding is the
+ephemeral combined signature over the first-lock WASM bytes; the earlier
+text claimed a Blake3 content address over the VLAD's own bytes, no
+implementation carries that hash, and the claim is removed. The
+provenance-log duties are normative now: a log verifies that its first
+lock equals the VLAD's message bytes, and a log rejects the null VLAD.
 
 ### [Normative References](#normative-references)
 
@@ -179,8 +189,9 @@ opaque bytes to the VLAD. The `Script` type that executes the WASM lives in
 `provenance-log`, not in the VLAD crate. The VLAD only carries the bytes.
 
 A null VLAD (whose inner `Multisig` is `Multisig::null()`) is exempt from
-both the combined-signature and WASM-magic validation. The null VLAD is a
-sentinel value.
+both the combined-signature and WASM-magic validation at the VLAD layer.
+The null VLAD is a sentinel value, and a provenance log MUST NOT accept
+it as a log identifier: the log layer rejects the null VLAD.
 
 ### [Encoding and Decoding](#encoding-and-decoding)
 
@@ -205,6 +216,20 @@ signature over the WASM message.
 
 This proves the VLAD was created by someone who held the private half of the
 ephemeral key pair.
+
+That signature over the WASM message is the VLAD's binding: an ephemeral
+combined signature over the first-lock WASM bytes. The VLAD layer carries
+the bytes and validates their shape; the log layer carries the
+enforcement duty:
+
+- A provenance log built on a VLAD MUST verify that the bytes of its
+  first-lock script equal `vlad.message()` byte for byte, so the script
+  that runs is the script the VLAD signed.
+- A provenance log MUST reject the null VLAD as its identifier.
+
+The VLAD construction carries no content addressing and no hash over its
+own bytes: the identifier is the VLAD's byte form, and its stability
+comes from the signed first-lock bytes.
 
 ## [Annex](#annex)
 
@@ -243,8 +268,9 @@ Given the two primary properties of public keys listed above, it is conceivable
 that another type of identifier can be constructed with those same properties
 while also lacking the vulnerabilities and limitations to durability over time.
 All we have to do is construct an identifier from a large random value and a
-cryptographic commitment to a validation function. By combining content
-addressable storage and WASM as universally executable code, any WASM code that
+cryptographic commitment to a validation function. By combining a
+signature-derived identifier and WASM as universally executable code, any
+WASM code that
 validates data using cryptography may serve as a cryptographic verification
 method.
 
@@ -256,8 +282,10 @@ bytecode provides the cryptographic commitment to a validation function. The
 ephemeral private key is destroyed after signing, so the identifier is
 permanent and not subject to key compromise or rotation.
 
-The VLAD is content-addressed by the Blake3 hash of its own bytes. This makes
-it impractical to forge and independent of any particular key. The VLAD is
+The VLAD binds to its first-lock script through the ephemeral combined
+signature over the WASM bytes: this makes it impractical to forge and
+independent of any particular key. The VLAD carries no hash over its own
+bytes; its identity is its byte form. The VLAD is
 encoded using the multiformats standard: it begins with the VLAD multicodec
 sigil (`0x1207`) followed by the `Multisig` encoding.
 

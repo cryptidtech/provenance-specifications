@@ -1,5 +1,5 @@
 # Provenance Logs Specification
-**Version: 0.0.1** \
+**Version: 0.0.2** \
 **Status: Pre-draft** \
 © 2024 Cryptid Technologies, Inc.
 
@@ -25,6 +25,8 @@ This specification is subject to the [Community Specification License 1.0][3]
    7. [Unlock and Lock Scripts](#unlock-and-lock-scripts)
       1. [Validating a Proposed Entry](#validating-a-proposed-entry)
       2. [Unlock and Lock Script Functions](#unlock-and-lock-script-functions)
+      3. [Multiproof Evidence](#multiproof-evidence)
+      4. [Resolving Competing Entries](#resolving-competing-entries)
    8. [Forking Provenance Logs](#forking-provenance-logs)
       1. [Example Forking Using Delegation](#example-forking-using-delegation)
 
@@ -59,18 +61,52 @@ NOT THE OTHER MEMBER HAS BEEN ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ## [Introduction](#introduction)
 
-This specification describes the specification for a hash-linked data structure 
-that is a cryptographically verifiable provenance log. 
-Provenance logs are constructed as a singly-linked list of entries that contain 
-an arbitrarily long, ordered list of mutable operations to a virtual key-value 
-store as well as a set of cryptographic puzzles that must be solved by the next entry in the list for it to remain valid. 
-This design ensures delegatable, recoverable and revocable write control over the log.
+This specification describes a hash-linked data structure that is a
+cryptographically verifiable provenance log. Provenance logs are constructed as
+a singly-linked list of entries that contain an arbitrarily long, ordered list
+of mutable operations to a virtual key-value store as well as a set of
+cryptographic puzzles that must be solved by the next entry in the list for it
+to remain valid. This design ensures delegatable, recoverable and revocable
+write control over the log.
 
 ### [Current Status](#current-status)
 
 Provenance Logs are fully defined by this specification and meets all of the needs
 of the current set of use cases. If there are new functions needed to meet new
 use cases please file a proposal as an issue in this repository.
+
+This version (0.0.2) amends the validation flow and the evidence rules:
+
+- the update record composes from the parsed proposed entry alone: the subject
+  is the entry's VLAD identifier in canonical byte form, and the composing host
+  derives every record field, the freshness inputs, and the proposal content
+  bytes from that entry
+- a structural acceptance gate runs at validation: every accepted proposal
+  carries multiproof evidence coverage for each affected key path and for each
+  key it publishes, independent of the script runs
+- competing proposed entries resolve through an ordered ladder of five
+  tiers: the lower declared check position, then the governing lock
+  script's key path closer to the root, then the proof class the
+  scheme-suite registry classifies, then the canonically lower declared
+  public key, then the later consumed one-time
+  state position. The rule has no CID test and no comparison of the
+  entries' content order, it always selects exactly one winner, and a
+  one-time state reuse rejects before the ladder runs
+- the root key path carries exactly one multiproof verifier script whose
+  ordered declaration checks recovery-threshold evidence at check position
+  0 and single-key authorization evidence at check position 1; genesis
+  installs this pattern, and a proposal that changes the root locks
+  without reinstalling it rejects with a named root-pattern error
+- a genesis entry is one of two classes only: the log-foot entry under
+  the VLAD first lock, and the fork-child genesis under the parent
+  governing script at the fork point; both keep the key-publication
+  evidence duty, and both install the multiproof-era locks with the root
+  pattern
+- the multiproof evidence check joins the check counter: a false verdict
+  consumes one count, an undeclared slot fails closed with no count, and
+  a declared slot with no blob is a failed check
+- script selection ties govern only which verifier bytes run for a key path;
+  they are not a competing-entry rule
 
 ### [Normative References](#normative-references)
 
@@ -87,6 +123,10 @@ specification][7].
 
 This document refers to the `wacc` VM API. The normative reference for which can
 be found in the [wacc_api_specification][8].
+
+This document refers to the multiproof evidence containers, kinds, and script
+machinery that authorize key-publication entries. The normative reference for
+which can be found in the [Multi-Proof Specification][11].
 
 This document refers to `vlad`s. The normative reference for which can be found
 in the [vlad specification][9].
@@ -137,6 +177,12 @@ the CID for the previous entry, the CID of the lipmaa predecessor,
 the entry's sequence number, the list of mutation operations, the lock
 scripts for validating the next entry, the unlock script used for validating
 this entry and the proof data for validating this entry.
+
+When the proof data is a Multiproof of
+[Multiproof Evidence](#multiproof-evidence), the proof data's container
+and kind are what the entry's unlock and lock scripts verify through the
+paired script components, and the key the entry publishes and the
+key-path it modifies are the claims the record binding checks compare.
 
 ### [Virtual Name Space](#virtual-name-space)
 
@@ -227,6 +273,117 @@ Scripts can only be unlocked using data associated with their corresponding even
 Lock scripts may reference all data in the key-value
 store as well as the data in the entry which it is a part of.
 
+### [Multiproof Evidence](#multiproof-evidence)
+
+The proof machinery of a key-publishing log is the [Multi-Proof
+Specification][11]. A proposed entry's proof data is a `Multiproof`
+evidence container: a container that self-identifies its evidence kind
+through its `proof-role` attribute, and the kind is what authorizes the
+entry. The two kinds map onto the log's two kinds of update events:
+
+- **Authorization (kind 0).** The evidence authorizes signing with, or
+  operating on, the key at the key path the entry modifies: it binds the
+  entry's pending position and that key path, and it carries no
+  published key of its own.
+- **Key publication (kind 1), the proof of possession.** The evidence
+  publishes the key the entry stores on that key path: it binds its
+  `public-key` attribute to the entry's published key byte for byte and
+  its `key-algorithm` attribute to the published key's codec, and its
+  freshness digest binds the statement to the pending entry's position.
+
+The verification is one pipeline over one update record (`UpdateContext`
+in the reference implementation). The verifying host composes the record
+from the proposed entry and the log state before any script runs: the
+subject identity, the sequence number, the predecessor, lipmaa, and
+genesis entries' CIDs, the entry version, the protocol version, the
+log's VLAD bytes, the proposal content bytes, the published key, and
+the key path the entry modifies. The record carries the same facts the
+proposed entry carries, and the composing host derives every field from
+one parsed proposed entry alone:
+
+- The record's subject is the entry's VLAD identifier in its canonical
+  byte form. The composing host derives it from the parsed entry; no
+  caller-supplied or script-supplied identity substitutes for it. A
+  child log of a fork carries its own VLAD, so evidence minted for the
+  parent log's subject rejects on the child log.
+- The sequence number and the entry version are the entry's sequence
+  number and version, the predecessor and lipmaa CIDs are the entry's
+  previous-entry and lipmaa CIDs, the log's genesis CID is the foot
+  entry's CID, the published path is the key-path the entry's mutations
+  modify, and the published key is the key those mutations store.
+- The record's log VLAD is the canonical byte form of the log's VLAD
+  identifier, and the record's update content is the proposal content
+  of the pending entry, defined below. The composing host derives both
+  from the pending entry for the freshness derivation of [The Statement
+  Transcript][11] of the Multi-Proof Specification.
+
+The entry's proof data carries the evidence container the scripts
+verify. The pipeline orders the checks: the kind
+resolution and the statement rules, the codec allowlist consult of the
+kind, the freshness check against the position values, the path binding
+check, the key binding check, and the signature check over the
+transcript-derived challenge. The Multi-Proof Specification defines the
+pipeline; this specification fixes the trust boundary: the pipeline
+proves the evidence is consistent with the composed record, and the
+composing call — the steps of [Validating a Proposed
+Entry](#validating-a-proposed-entry) — owns the record's truthfulness
+against the committed log data.
+
+The proposal content of a proposed entry is the canonical binary
+encoding of the entry's three script-bearing regions — the `ops`
+region, the `locks` region, and the `unlock` region — concatenated in
+the entry's binary layout order: first the mutation operations that
+their varuint count introduces, then the lock scripts that their
+varuint count introduces, then the unlock script. The proof map is not
+part of the proposal content. An entry with no mutation operations
+encodes an empty `ops` region, and the log's foot (genesis) entry
+encodes its three regions the same way as every other entry. Two
+proposed entries whose `ops`, `locks`, or `unlock` regions differ
+derive different freshness digests, so evidence minted for one proposal
+never verifies against the other: one piece of evidence covers one
+update record.
+
+The scripts of the pipeline are the wasm script components of the
+Multi-Proof Specification carried in script containers. Each container
+wraps one component behind its sigil: the `multiproof-prover` sigil
+(`0xd04000`) wraps a prover (unlock) script, and the `multiproof-verifier`
+sigil (`0xd04002`) wraps a verifier (lock) script. A log stores these
+containers on key paths the way it stores any lock script, and the
+verifying host selects the verifier bytes for a key path before any
+script instantiates — by the longest-prefix match of the key-path's
+governing script entry, with an earlier entry winning an equal-length
+tie. The selection tie resolves only which verifier bytes run for a key
+path: it is not a competing-entry rule, and it never orders competing
+proposed entries against each other; competing entries resolve through
+[Resolving Competing Entries](#resolving-competing-entries). A key path
+that no entry prefixes falls back to the caller's
+default, typically the canonical pinned artifact the verifying
+implementation ships.
+
+The scripts pair. The prover export (the unlock flow) consumes the
+evidence and the entry-composed position record, traces the evidence's
+statement transcript through the host operations, and seals the
+transcript state; its return is the state blob the paired verifier
+consumes. The verifier export (the lock flow) consumes the same
+evidence, the same record, and the prover's state blob; it opens the
+blob into the run's transcript namespace, re-traces the same labeled
+steps, derives its own verification challenge, and runs the binding
+checks and the signature check over that challenge. The final check's
+verdict — the host's verification of the signature over the re-traced
+namespace — is the script half of the authorization: the entry is
+authorized when this verdict and the native pipeline's verdict of the
+[Multi-Proof Specification][11] over the same evidence and record
+agree, under the acceptance steps of [Validating a Proposed
+Entry](#validating-a-proposed-entry). The pairing
+follows the two halves of [Validating a Proposed
+Entry](#validating-a-proposed-entry): the prover export is the step-3
+unlock run, and the verifier export is one step-5 lock run whose
+verdict is that key path's step-6 success value. The Multi-Proof
+Specification defines the paired script run the exports execute, and it
+commits the four canonical paired scripts — one prover and one verifier
+per kind — with their pinned component bytes. The [WACC VM][8]
+specification defines the host interface the run drives.
+
 ### [Validating a Proposed Entry](#validating-a-proposed-entry)
 
 It is critical to the security of the log that the validation of each entry be
@@ -246,6 +403,47 @@ done following a very specific order of operations:
    from step 3 and execute it.
 6. Check the top value on the return stack for a SUCCESS value, all other
    values indicate a failure.
+7. Compose the update record from the parsed proposed entry and the committed
+   log state alone, per [Multiproof Evidence](#multiproof-evidence): every
+   record field, the freshness inputs, and the proposal content bytes derive
+   from that entry; no record field takes a caller-supplied or
+   script-supplied value.
+8. Run the acceptance gate below. A proposal that fails the gate rejects.
+9. Apply the proposed entry's `ops` mutations to the head of the log and
+   advance the entry chain only after every step above passes. A failure at
+   any step leaves the log untouched.
+
+**The acceptance gate.** The gate is structural: it runs before and
+independent of any script run, and the programmable script policy stays in
+force under it. The gate classifies every blob of the entry's proof map:
+
+- A blob that decodes as a canonical `Multiproof` evidence container of the
+  [Multi-Proof Specification][11] counts toward evidence coverage.
+- A blob that does not decode is script data only: the scripts see it
+  unchanged, and it never counts as coverage.
+- A blob that decodes but fails its verification rejects the proposal with a
+  named error.
+
+The gate collects the decoding containers against the key paths the entry's
+mutations affect — each path under the policy its governing lock script
+carries — and against the key or keys the entry publishes. A proposal MUST
+carry:
+
+- one authorization evidence for each affected key path, of the kind that
+  path's policy prescribes; and
+- one key-publication evidence for each key the entry publishes.
+
+Two error classes are the gate's rejections: a proposal with a missing or
+unverified evidence for an affected key path or a published key rejects, and
+a proposal that carries an evidence for a key the entry does not publish
+rejects. The scripts an entry carries, and the VLAD first lock the log
+presents, resolve through the component execution model. A genesis entry is
+one of two classes only: the log-foot entry under the VLAD first lock, and
+the fork-child genesis under the parent governing script at the fork point.
+Both genesis classes keep the key-publication evidence duty of the gate,
+and both install the multiproof-era locks with the root pattern of
+[The Root Lock Script](#the-root-lock-script). No in-place migration entry
+exists.
 
 ### [Unlock and Lock Script Functions](#unlock-and-lock-script-functions)
 
@@ -286,8 +484,15 @@ formats and is able to verify any digital signature they support.
 ### [Unlock Scripts](#unlock-scripts)
 
 Unlock scripts are code that compiles to wasm and executed in the [WACC
-VM][8]. For historical reasons, each unlock script is a wasm module with a
-single exported function called "for_great_justice".
+VM][8]. Historically, an unlock script was a wasm module with a single
+exported function called "for_great_justice".
+
+Unlock scripts of the multiproof machinery are the same half of the same
+convention under the current component form: a multiproof prover (unlock)
+script is a wasm component that exports its kind's prover function —
+`for-great-justice` for the authorization kind, `all-your-base` for the
+proof-of-possession kind — through the `multiproof-prover` script container,
+and its prover-state return is the value its paired lock script consumes.
 
 The unlock script in a proposed new entry references the proof and the other
 entry values to provide a solution to one of the lock scripts in the current
@@ -367,8 +572,15 @@ duplicates data.
 ### [Lock Scripts](#lock-scripts)
 
 Lock scripts are code that compiles to wasm and executed in the [WACC
-VM][8]. For historical reasons, each lock script is a wasm module with
-a single exported function called "move_every_zig".
+VM][8]. Historically, a lock script was a wasm module with a single
+exported function called "move_every_zig".
+
+Lock scripts of the multiproof machinery are the same half of the same
+convention under the current component form: a multiproof verifier (lock)
+script is a wasm component that exports its kind's verifier function —
+`move-every-zig` for the authorization kind, `are-belong-to-us` for the
+proof-of-possession kind — and its verify-result verdict is the success
+value its key path's lock-script execution reports.
 
 Every entry has a list of key-paths and the associated lock scripts that are
 used to validate events with mutations to those parts of the key-value pair
@@ -568,9 +780,15 @@ return stack.
 Lock scripts may themselves have multiple checks that are combined with logical
 "and" and "or" operations. In those cases, precedence is established by the
 "check counter". The check counter starts at zero and is incremented every time
-a `check_*` function is called and fails. When two competing proposed entries
-satisfy the same lock script, the one with the _lowest_ check counter value
-takes precedence.
+a `check_*` function is called and fails. The multiproof evidence check of the
+[Multi-Proof Specification][11] joins the same counter: a false verdict
+increments the check counter once, an evidence slot that the run's declaration
+does not declare fails closed and consumes no count, and a declared slot whose
+evidence blob is missing is a failed check. The check count of the run that
+accepts a proposed entry — its declared check position — is one input of
+[Resolving Competing Entries](#resolving-competing-entries), the ordered rule
+that resolves a conflict between competing proposed entries; the count alone
+no longer decides that conflict.
 
 Below is an example of the use of "and" and "or" predicates to construct a lock
 script that enforces the proposed entry proof is either a valid threshold
@@ -610,11 +828,14 @@ the valid preimage because the check counter is lower for the entry with the
 valid signature.
 
 In the case where competing entries satisfy the same lock script with the same
-check count, the entry with the context key-path closest to the `"/"` branch
-takes precedence. The solution for resolving a tie is for entry creators to
-generate proof with a lower check count or proof that satisfies a lock script
-with higher precedence. Single clause lock scripts are a bad idea for this
-reason; they leave the door open for unresolvable ties in precedence.
+check count, the tie no longer resolves through the entries' context key-paths
+or through any content identifier:
+[Resolving Competing Entries](#resolving-competing-entries) resolves it
+through the dominant run's governing lock script key-path, then through the
+proof class of the evidence, then through the canonically lower declared
+public key, and then through the later consumed one-time state position. The
+rule terminates for any set of competitors, so resolving a tie no longer
+depends on entry creators' proof choices.
 
 #### [Delegation](#delegation)
 
@@ -694,7 +915,11 @@ hack and most secure checks as the top precedences with less secure checks
 having lower precedence. Today, the most secure kind of check is a threshold
 signature generated through the cooperation of multiple independent
 people/services using a quantum-resistant one-time signature schemes such as a
-threshold Lamport signature. If the lock scripts have a threshold check that
+threshold Lamport signature. The winner ladder of
+[Resolving Competing Entries](#resolving-competing-entries) keeps this order
+for evidence classes: the `threshold` proof class outranks the
+`single-signer` class, and the declared check position of the root pattern
+puts the threshold check first. If the lock scripts have a threshold check that
 takes precedence over a public key signature that in turn takes precedence over
 a preimage check, then if a password (i.e. preimage) is compromised and the
 attacker creates a new entry using a preimage proof, the rightful owner of the
@@ -734,14 +959,121 @@ contributors' logs as needed. In short, a design like this gives the
 maintainers of the repository full control over the IAM for contributors to the
 repository all without a centralized server/service such as Github or Gitlab.
 
+#### [The Root Lock Script](#the-root-lock-script)
+
+The root key path `"/"` carries exactly one multiproof verifier script. The
+declaration of that script is the root pattern: the ordered coverage
+contract over the evidence slots the script accepts, in the terms of the
+[Multi-Proof Specification][11]. The root declaration checks the evidence
+in one fixed order:
+
+1. The recovery-threshold evidence check runs first, at check position 0.
+   The evidence it verifies carries a `threshold` proof class: the proof
+   verifies a t-of-n share set, such as the threshold recovery signature
+   of the social recovery above.
+2. The single-key authorization evidence check runs second, at check
+   position 1. The evidence it verifies declares one key, and the scheme
+   class of the evidence's codec is `single-signer`.
+3. Further evidence checks may follow at later check positions. The
+   declaration MAY order threshold evidence per signer set: each signer
+   set of a log — a faction — gets a check position of its own, and the
+   earlier position outranks the later one in the winner rules of
+   [Resolving Competing Entries](#resolving-competing-entries).
+
+The run reports its verdict with the consumed check count as the verdict
+value: the `SUCCESS(check_counter)` marker of the run carries the count,
+so the count is the declared check position the winner rules compare.
+
+Genesis installs the root pattern. The two genesis classes the acceptance
+gate authorizes — the log-foot entry under the VLAD first lock, and the
+fork-child genesis under the parent governing script — both carry the
+lock set of the pattern. A proposal that changes the locks of the `"/"`
+key path MUST reinstall the pattern: the root locks after the proposal
+carry the same declaration order. A proposal that changes `"/"` and does
+not reinstall the pattern rejects with a named root-pattern error.
+
+Governing declarations use one-time codec classes only: every slot that
+the declaration of a governing lock script admits carries the `one-time`
+property of the scheme-suite registry, so the evidence a governing run
+verifies consumes a one-time state position.
+
+### [Resolving Competing Entries](#resolving-competing-entries)
+
+Two or more proposed entries compete when they carry the same sequence number,
+the same previous-entry CID, and the same lipmaa CID: at most one of them
+becomes the log's next entry, and the competition resolves to exactly one
+winner. The rule below is the complete resolution algorithm.
+
+**The dominant run.** For each competitor that passed every step of
+[Validating a Proposed Entry](#validating-a-proposed-entry), the run that
+accepted it is its dominant run: in the root-first lock execution order of
+step 5, the first lock script run that succeeds. Each lock script run starts
+its check counter at zero, so a dominant run's count is the count of the
+succeeding run alone; the checks a failed run consumed do not carry into it.
+The dominant run identifies
+the governing lock script's key path and that run's check count.
+
+**The ladder.** Over the fully valid competitors, in order:
+
+1. The entry whose dominant run has the lower check count wins. The check
+   count is the declared check position of the run: it is the position of
+   the check that succeeded within the governing declaration's order, so a
+   run whose evidence satisfied an earlier declared check consumed fewer
+   checks.
+2. Competitors whose dominant runs carry equal check counts resolve by the
+   dominant run's governing lock script key path: the entry whose dominant
+   run ran under the key path closer to the root `"/"` branch wins. The rule
+   of the earlier versions compared the entries' context key-paths here; the
+   governing lock script's key path is the compared value now.
+3. Competitors that still resolve as equal resolve by the proof class the
+   scheme-suite registry of the [Multi-Proof Specification][11]
+   classifies: the entry whose evidence carries a `threshold` class proof
+   wins over an entry whose evidence carries only a `single-signer` class
+   proof.
+4. Competitors of equal proof class resolve by their declared public keys:
+   the entry whose evidence declares the canonically lower public key
+   wins. The evidence's claims carry the declared key, so the compared
+   bytes are content-determined and arrive in one canonical form. No rung
+   compares the entries' own content, and no rung compares content
+   identifiers.
+5. Competitors whose evidence declares the same canonical public key
+   resolve by the consumed one-time state position: the entry whose
+   evidence consumed the later one-time state position wins. Governing
+   declarations use one-time codec classes only
+   ([The Root Lock Script](#the-root-lock-script)), so the competitors
+   that reach this rung carry one-time evidence, and a reuse of a consumed
+   one-time position rejects at validation, before the ladder runs.
+
+The ladder terminates for every input. The rungs compare only evidence
+facts — check positions, governing key paths, registry classes, declared
+keys, and consumed one-time state positions — and every rung either
+separates the competitors or falls through to the next rung. A competitor
+whose declared key already carries a consumed one-time position rejects as
+a reuse before the ladder compares anything. A competitor cannot ride
+another competitor's evidence: the freshness derivation of the Multi-Proof
+Specification binds evidence to one proposal's content, so two competing
+entries derive their evidence over different proposal contents, and one
+evidence set verifies against at most one of them. Two competitors of equal
+content are the same entry, not a rivalry. The rule therefore always ends
+with exactly one winner: the winner enters the log through the normal append
+path, and every loser is a rejected proposal.
+
 ## [Forking Provenance Logs](#forking-provenance-logs)
 
-It is possible to fork provenance logs by into any number of child logs. Child
+It is possible to fork provenance logs into any number of child logs. Child
 logs always start with an entry that has a sequence number of `0` and a prev
 CID that points at the entry in the parent log from which the child log is
 forked. The lock script in the parent log entry is used as the lock script to
-validate the first entry in the child log. By convention, along with the prev
-CID pointing to the parent, the first entry in the child log must also contain
+validate the first entry in the child log: a fork stays under the parent
+governing script at the fork point, and the parent governing script decides
+which evidence authorizes the child's genesis. The first entry in the child
+log installs the multiproof-era locks that govern the child from its second
+entry on, and the root pattern of
+[The Root Lock Script](#the-root-lock-script) is part of that install.
+The fork-child genesis under the parent governing script is one of the two
+genesis classes the acceptance gate authorizes.
+By convention, along with the prev CID pointing to the parent, the first
+entry in the child log must also contain
 a mutation `op` that updates the VLAD of the parent to the `"/parent/"`
 key-path. The parent VLAD is useful for when the parent log moves from one
 content addressable storage to another. As long as a VLAD to CID mapping record
@@ -753,7 +1085,9 @@ parent log.
 Typically, the parent log maintains information about its child forks under the
 `"/forks/"` branch. Using the delegation and branch mechanisms, it is trivial
 to manage forking using a separate lock script assigned to the `"/forks/"`
-key-path:
+key-path. The example shows the script mechanics of a fork; the acceptance
+gate still requires the key-publication evidence for every key the entries
+publish:
 
 ```rust
 #[no_mangle]
@@ -889,5 +1223,6 @@ which can then remove the `"/forks/child1/"` branch if so desired.
 [8]: https://github.com/cryptidtech/provenance-specifications/blob/main/specifications/wacc.md
 [9]: https://github.com/cryptidtech/provenance-specifications/blob/main/specifications/vlad.md
 [10]: https://github.com/cryptidtech/multi-hash.git
+[11]: https://github.com/cryptidtech/provenance-specifications/blob/main/specifications/multi-proof.md
 
 [LIPMAA]: https://github.com/AljoschaMeyer/bamboo/blob/master/README.md#links-and-entry-verification

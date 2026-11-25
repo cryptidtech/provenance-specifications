@@ -9,6 +9,24 @@
 
 This specification is subject to the [Community Specification License 1.0][3]
 
+**Supersession.** WACC leaves the Cryptid provenance stack. The stack’s
+containers execute without a VM: the [Multi-Proof Specification][8] (0.4.0)
+drives program containers directly, and the provenance-log lock and unlock
+authority runs as multiproof-container runs (an explicit unlock container
+prepares the run state, then the verifier container executes).
+
+WACC remains a working VM for its own archived world: the Wasm script
+components, the typed host interface, and the `check-evidence` operation of
+the 2.0.0 world keep their meaning inside WACC. Nothing in the migrated stack
+links to WACC: the `wacc-script-with-pop` codec row `0xd01331` and the Wasm
+script components of the Multi-Proof Specification are retired there, and the
+Multi-Proof Specification no longer normatively references WACC.
+
+The host operations WACC defined (the freshness inputs, the path/key checks,
+the evidence check) carry into the Multi-Proof Specification as its uniform
+verification pipeline steps; a reader looking for their current definition
+reads that specification, not this one.
+
 ## Contents
 1. [Foreword](#foreword)
 2. [Introduction](#introduction)

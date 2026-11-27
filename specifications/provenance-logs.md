@@ -20,7 +20,7 @@ This specification is subject to the [Community Specification License 1.0][3]
    2. [Entry](#entry)
    3. [Virtual Name Space](#virtual-name-space)
    4. [Hierarchical Keys](#hierarchical-keys)
-   5. [Values](#provenance-values)
+   5. [Values](#values)
    6. [Mutation Operations](#mutation-operations)
    7. [Unlock and Lock Containers](#unlock-and-lock-containers)
       1. [Multiproof Evidence](#multiproof-evidence)
@@ -254,7 +254,7 @@ key-paths that do not are called leaf key-paths. It is correct to mentally
 think of branches like filesystem folders and leaves like files inside folders.
 A branch can contain other branches and/or leaves.
 
-### [Values](#provenance-values)
+### [Values](#values)
 
 The values in the key-value pair store are self describing and can take one of
 three values: *nil*, *str*, or *data*. *nil* is an empty value. *str*
@@ -322,7 +322,7 @@ seqno, etc). A pairing can only be authorized using data associated with
 its corresponding event. A lock container's program may resolve all data
 in the key-value store as well as the data in the entry which carries it.
 
-The runtime hosts no virtual machine: the [wacc][8] VM leaves the migrated
+The runtime hosts no virtual machine: the [wacc][8] VM leaves the provenance
 stack and keeps its archive, and the containers run as the program runs of
 the [Multi-Transcript Specification][12] — an explicit unlock container
 prepares the run state, then the verifier container executes.
@@ -803,7 +803,9 @@ of the reference implementation, with the id the check resolves:
 6. `check-signature` — the key id `keys/primary` and the `sign-message`
    label: the proof material of the unlock container verifies against the
    signature key the run state publishes at `/keys/primary`, over the
-   recorded `sign-message` squeeze the seal checkpoint carries.
+   recorded `sign-message` squeeze, which the program's own `challenge`
+   step squeezes over the re-traced absorb history the `open` pairs
+   against the sealed state.
 
 Since lock containers are associated with a key-path which specifies when/if it is
 executed, the above program will always reference the signature key associated

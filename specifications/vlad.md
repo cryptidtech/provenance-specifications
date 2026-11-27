@@ -1,5 +1,5 @@
 # Very Long-Lived Address (VLAD) Specification
-**Version: 1.1.0** \
+**Version: 1.2.0** \
 **Status: Stable** \
 © 2024–2026 Cryptid Technologies, Inc.
 
@@ -81,11 +81,20 @@ replaces the earlier v0.0.1 pre-draft, which described a
 current structure is a combined `Multisig` prefixed by the VLAD sigil.
 
 Version 1.1.0 amends the security statements. The VLAD's binding is the
-ephemeral combined signature over the first-lock WASM bytes; the earlier
-text claimed a Blake3 content address over the VLAD's own bytes, no
-implementation carries that hash, and the claim is removed. The
-provenance-log duties are normative now: a log verifies that its first
-lock equals the VLAD's message bytes, and a log rejects the null VLAD.
+ephemeral combined signature over the first-lock verifier container
+bytes; the earlier text claimed a Blake3 content address over the VLAD's
+own bytes, no implementation carries that hash, and the claim is removed.
+The provenance-log duties are normative now: a log verifies that its
+first lock equals the VLAD's message bytes, and a log rejects the null
+VLAD.
+
+Version 1.2.0 amends the container model. The VLAD's message is the
+first-lock verifier multiproof container of the [Multi-Proof
+Specification][11]: the first-lock script terms and the WASM byte
+validations of the earlier text retire with the retired VM, and the VLAD
+validates the container form through its three header fields — the
+`multiproof-evidence` sigil (`0xd04001`), the container version tag
+`64`, and the verifier role id `0`.
 
 ### [Normative References](#normative-references)
 
@@ -120,10 +129,11 @@ which can be found in the [provenance logs specification][10].
   message. This is distinct from a detached `Multisig`, whose `message` field
   is empty and whose signature is over an externally supplied message.
 
-**First-Lock Script**
-: A WASM binary that the provenance log executes as the lock script for the
-  genesis (first) entry. The VLAD carries the first-lock script as the
-  `message` field of its inner `Multisig`.
+**First-Lock Container**
+: The verifier multiproof container of the [Multi-Proof
+  Specification][11] that the provenance log runs as the root key path's
+  lock container of the genesis (first) entry. The VLAD carries the
+  first-lock container as the `message` field of its inner `Multisig`.
 
 **Ephemeral Key Pair**
 : A cryptographic key pair generated for the sole purpose of signing the VLAD
@@ -298,21 +308,20 @@ that another type of identifier can be constructed with those same properties
 while also lacking the vulnerabilities and limitations to durability over time.
 All we have to do is construct an identifier from a large random value and a
 cryptographic commitment to a validation function. By combining a
-signature-derived identifier and WASM as universally executable code, any
-WASM code that
-validates data using cryptography may serve as a cryptographic verification
-method.
+signature-derived identifier and a program container as the commitment
+to a validation function, any verifier container whose program validates
+data using cryptography may serve as a cryptographic verification method.
 
 The VLAD replaces the public-key identifier with a combined `Multisig`. The
-`Multisig` message field holds the WASM first-lock script bytecode. The
-signature is over that bytecode, made by an ephemeral key pair. The signature
-bytes provide the random identifier (enough entropy to be unique). The WASM
-bytecode provides the cryptographic commitment to a validation function. The
-ephemeral private key is destroyed after signing, so the identifier is
-permanent and not subject to key compromise or rotation.
+`Multisig` message field holds the first-lock verifier container bytes. The
+signature is over those container bytes, made by an ephemeral key pair. The
+signature bytes provide the random identifier (enough entropy to be unique).
+The verifier container provides the cryptographic commitment to a validation
+function. The ephemeral private key is destroyed after signing, so the
+identifier is permanent and not subject to key compromise or rotation.
 
-The VLAD binds to its first-lock script through the ephemeral combined
-signature over the WASM bytes: this makes it impractical to forge and
+The VLAD binds to its first-lock container through the ephemeral combined
+signature over the container bytes: this makes it impractical to forge and
 independent of any particular key. The VLAD carries no hash over its own
 bytes; its identity is its byte form. The VLAD is
 encoded using the multiformats standard: it begins with the VLAD multicodec
@@ -368,7 +377,7 @@ carries no root-pattern duty.
 
 At run time the paired prover container prepares the run state the
 executor uses when it runs the verifier container: a prover multiproof
-container carried by the log's unlock side sets up the stack state, and
+container carried by the log's unlock side seals the run state, and
 the verifier container executes against it.
 
 This creates a bidirectional link: the VLAD commits to the verifier
@@ -382,15 +391,21 @@ the signed root lock).
 ### [Relationship to `wacc` and `provenance-log`](#relationship-to-wacc-and-provenance-log)
 
 The VLAD does not depend on `wacc` or `provenance-log`. The VLAD carries the
-WASM first-lock script as opaque bytes. It validates the bytes only by the
-`\0asm` magic header. It does not execute the WASM.
+first-lock verifier container as opaque bytes. It validates the container
+form only through its three header fields — the `multiproof-evidence` sigil
+(`0xd04001`), the container version tag `64`, and the verifier role id `0`.
+It does not execute the program.
 
-The `Script` type that executes the WASM lives in `provenance-log`
-(`provenance-log/src/script.rs`). It is not in `wacc` and not in `multi-vlad`.
+The program run that executes the container lives in `provenance-log`
+(`provenance-log/src/container.rs`). The run is the two-stage program run
+of the [Multi-Transcript Specification][12]: an explicit unlock container
+seals the run state, then the verifier container executes against it. The
+run lives in `provenance-log` and not in `multi-vlad`.
 
-The `wacc` crate provides the WASM VM that `provenance-log` uses to execute
-lock and unlock scripts. `wacc` depends on `multi-cid` for the `Blocks` trait
-and `Cid` type, but not on `multi-vlad`.
+`wacc` leaves the Cryptid provenance stack with the retired VM: no crate of
+the container model depends on `wacc`, the container bytes the VLAD carries
+run as the program runs of the [Multi-Transcript Specification][12], and
+the `wacc` crate keeps its archive in its own repository.
 
 [0]: https://cryptid.tech
 [1]: https://github.com/cryptidtech/provenance-specifications/
@@ -402,3 +417,4 @@ and `Cid` type, but not on `multi-vlad`.
 [9]: https://github.com/cryptidtech/provenance-specifications/blob/main/specifications/multi-key.md
 [10]: https://github.com/cryptidtech/provenance-specifications/blob/main/specifications/provenance-logs.md
 [11]: https://github.com/cryptidtech/provenance-specifications/blob/main/specifications/multi-proof.md
+[12]: https://github.com/cryptidtech/provenance-specifications/blob/main/specifications/multi-transcript.md

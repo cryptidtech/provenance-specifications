@@ -632,8 +632,9 @@ entry and the claims the event makes:
 - `published_path` — the key path the event modifies;
 - `log_vlad` — the canonical byte form of the log's VLAD identifier;
 - `update_content` — the proposal content bytes of the pending entry: the
-  canonical encoding of the entry's `ops`, `locks`, and `unlock` regions
-  in the entry's binary layout order, as the Provenance Logs
+  canonical encoding of the entry's `ops` region — the varuint count of
+  the region and the mutation operations it carries — with the container
+  regions and the proofs map excluded, as the Provenance Logs
   Specification defines the proposal content.
 
 No record field has a default: the composing caller supplies every field
@@ -807,9 +808,11 @@ before the challenge squeeze.
 
 Derivation is the only source of a prover program: deriving a prover
 program over a verifier multiproof copies the absorb list and the
-challenge specification unchanged. The executor re-checks that the
-evidence absorb sequence equals the policy absorb sequence, and a
-prover-chosen absorb sequence rejects.
+challenge specification unchanged. The executor diffs no absorb list
+against a policy list: the program is the order, and the checkpoint
+pairing of the two-stage handoff pins the sequence — a verifier run
+whose re-derived absorb history does not pair with the sealed run state
+it opened rejects, and a prover-chosen absorb sequence rejects with it.
 
 **The two-stage run handoff**
 
@@ -823,10 +826,10 @@ checkpoint and the pushed values; it is the only state transfer between
 the runs. An open against a sealed run state that no prover run sealed
 under the named seal id fails closed.
 
-The run states bind to one proof instance: the shared sponge of the
-proof instance starts from the multiproof common data plus the program,
-absorbs every public commitment, and squeezes the challenges — the same
-sequence proves and verifies.
+The run states bind to one proof instance: one absorb history derives
+one checkpoint, so the opened checkpoint pairs only with the verifier
+run's re-derived absorb history, and the challenges both sides squeeze
+derive from that one history — the same sequence proves and verifies.
 
 **The freshness derivation**
 

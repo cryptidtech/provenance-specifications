@@ -101,8 +101,9 @@ derivation in exactly their order, and the XEdDSA suite rule adds
 `montgomery-public-key` and `edwards-public-key` after the base fourteen
 and before the challenge squeeze. The handoff carries the challenge
 checkpoint plus the pushed values. Derivation is the only source of a
-prover program, and the executor re-checks that the evidence absorb
-sequence equals the policy absorb sequence. Verifier programs originate
+prover program, and the checkpoint pairing of the two-stage handoff
+pins the absorb sequence a run squeezes its challenges over. Verifier
+programs originate
 only in signed policy data and never in a proofs map, unknown and removed
 tags fail closed, `check-signature` accepts only the challenge the run
 recorded, and the digest rules pin the program bytes a policy descriptor
@@ -408,10 +409,11 @@ fail-closed.
 
 ### [The Canonical Default Program](#the-canonical-default-program)
 
-The canonical default program is the absorb list of the statement
-derivation. Both forms carry it: the prover form absorbs it and seals,
-and the verifier form opens the sealed state, re-traces it, and squeezes
-the challenges after it ([The Two-Stage Run
+The canonical default program is the verifier program of the statement
+derivation: the absorb list of fourteen labeled steps below and the
+default challenge step after it. The prover counterpart derives from
+it: that form absorbs the same list and seals with the challenge
+squeeze the copied specification names ([The Two-Stage Run
 Handoff](#the-two-stage-run-handoff)).
 
 The canonical absorb list carries fourteen `absorb` instructions, one per
@@ -435,6 +437,12 @@ labeled step of the statement derivation, in exactly the following order:
 13. `scheme-suite` — the scheme-suite attribute value octets;
 14. `statement` — the statement framing.
 
+The absorb list ends, and the default challenge step follows it: the
+canonical default program closes with one `challenge` instruction, the
+label `b"sign-message"` and the out-length `32`, and the recorded
+squeeze of that label is the challenge the signature checks pair
+([Security Rules](#security-rules)).
+
 Every label is its name as UTF-8 octets, except the mode step, which
 emits the octet label `b"sponge-mode"`. The attribute steps resolve from
 the attribute table the [Multi-Proof Specification][MULTIPROOF] defines,
@@ -450,8 +458,14 @@ The XEdDSA suite adds two absorb steps after the base fourteen by suite
 rule, before the challenge squeeze: `montgomery-public-key` — the
 published X25519 coordinate — and then `edwards-public-key` — the
 compressed Edwards form. A run over a statement of the XEdDSA suite
-carries the two steps in that position. The suite rule of the XEdDSA
-suite is the one extension this version defines.
+carries the two steps in that position and keeps the default challenge
+step. The mpcith family's suite rule keeps the base fourteen and
+squeezes instead the shared `mpcith-seed` challenge — the label
+`b"mpcith-seed"` and the out-length `32`, the engine's `fs_seed` binding
+input the suite layer pairs with the blake3 statement digest over the
+exact statement octets — so a statement of that family carries no
+`sign-message` squeeze. The XEdDSA suite rule and the mpcith family
+suite rule are the two suite rules this version defines.
 
 ### [The Two-Stage Run Handoff](#the-two-stage-run-handoff)
 
@@ -488,19 +502,23 @@ mints a prover program.
 
 Derivation copies the absorb list and the challenge specification
 unchanged: the derived prover program carries the same absorb steps under
-the same labels in the same order as its policy verifier program, and the
-challenge specification — the labels and the out-lengths of the verifier
-program's `challenge` instructions — is the specification the prover side
-derives its challenges under. The prover program carries no `challenge`
-instruction ([Role Restrictions](#role-restrictions)); the shared
-specification keeps the two sides on one challenge.
+the same labels in the same order as its policy verifier program, and it
+carries no `challenge` instruction ([Role
+Restrictions](#role-restrictions)). The challenge specification — the
+label and the out-length of the verifier program's `challenge`
+instruction — is the specification the prover side squeezes its one
+challenge under at its seal: a verifier program with more than one
+`challenge` instruction derives the last one's specification, because a
+run records the namespace's last squeeze.
 
-The executor re-checks the absorb lists at every run: the absorb sequence
-the evidence's statement trace requires MUST equal the absorb sequence
-the policy verifier program carries. A prover-chosen absorb list rejects:
-a prover program whose absorb list differs from its policy source's list
-rejects, and a run whose evidence requires a sequence the policy does not
-carry rejects.
+The executor diffs no absorb list: the program is the order, and the
+checkpoint pairing of the two-stage handoff pins the sequence. The
+verifier run's re-derived absorb history MUST pair with the sealed run
+state its `open` opened — one absorb history derives one checkpoint —
+and a verifier run whose history does not pair rejects fail-closed. A
+prover-chosen absorb sequence rejects with the pairing: the paired
+squeeze binds, and the `check-signature` rule of [Security
+Rules](#security-rules) accepts only the challenge this run recorded.
 
 ### [Security Rules](#security-rules)
 

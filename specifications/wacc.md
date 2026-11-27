@@ -80,11 +80,13 @@ cryptographic functions that operate on the stack.
 The VM runs the unlock and lock scripts of a provenance system: an unlock
 script satisfies conditions a lock script checks, and the checks read the
 key-value pairs of the log state the scripts run over. The [Multi-Proof
-Specification][8] builds its script machinery on this VM: the four canonical
-script components of that specification import the host interface of [The
-Multiproof Host Extension](#the-multiproof-host-extension) and drive the
-verification through the paired script run of [The Paired Script
-Run](#the-paired-script-run).
+Specification][8] built its script machinery on this VM: the four canonical
+script components of that specification once imported the host interface of
+[The Multiproof Host Extension](#the-multiproof-host-extension) and drove
+the verification through the paired script run of [The Paired Script
+Run](#the-paired-script-run). The container-model rebuild retired the
+script components of that specification, and the two sections the retired
+machinery drove keep their definition inside this archived world.
 
 ### [Current Status](#current-status)
 

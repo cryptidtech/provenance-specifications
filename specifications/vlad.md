@@ -18,7 +18,7 @@ This specification is subject to the [Community Specification License 1.0][3]
 3. [Specification](#specification)
     1. [Structure](#structure)
     2. [Combined Signature Requirement](#combined-signature-requirement)
-    3. [WASM Validation](#wasm-validation)
+    3. [Container-Form Validation](#container-form-validation)
     4. [Encoding and Decoding](#encoding-and-decoding)
     5. [Verification](#verification)
 4. [Annex](#annex)
@@ -62,12 +62,12 @@ NOT THE OTHER MEMBER HAS BEEN ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 This specification defines the Very Long-Lived Address (VLAD). A VLAD is a
 permanent identifier that replaces public keys as identifiers in distributed
 systems. It is a multiformat-encoded combined `Multisig` whose message holds
-the binary WASM bytecode of a first-lock script and whose signature is over
-that bytecode, made by an ephemeral key pair.
+a verifier multiproof container and whose signature is over that container,
+made by an ephemeral key pair.
 
-The VLAD binds to its first-lock script through its signature: the
-ephemeral combined signature is over the WASM bytes of the first-lock
-script, which makes the identifier impractical to forge and independent
+The VLAD binds to its first-lock container through its signature: the
+ephemeral combined signature is over the verifier multiproof container
+bytes, which makes the identifier impractical to forge and independent
 of any particular key. The VLAD carries no content address and no hash
 over its own bytes; the VLAD's byte form is the identifier. The ephemeral
 private key is destroyed after it signs the VLAD and the genesis entry of the
@@ -155,8 +155,8 @@ sigil (`0x1207`, encoded as the varuint `0x87 0x24`) followed by a combined
              octets         of multisig octets
 ```
 
-The `Multisig` is a combined signature. Its `message` field holds the binary
-WASM bytecode of the first-lock script. Its signature is over that bytecode,
+The `Multisig` is a combined signature. Its `message` field holds the verifier
+multiproof container. Its signature is over that container,
 made by the ephemeral key pair.
 
 The overall byte layout is:
@@ -165,31 +165,59 @@ The overall byte layout is:
 0x87 0x24              VLAD sigil (varuint 0x1207)
 0xb9 0x24              Multisig sigil (varuint 0x1239)
 <varuint>              length of the multisig body
-<multisig body>        the multisig: signature codec, message (WASM), signature
+<multisig body>        the multisig: signature codec, message
+                       (the verifier multiproof container), signature
 ```
 
 ### [Combined Signature Requirement](#combined-signature-requirement)
 
 The inner `Multisig` MUST be a combined signature. A combined signature has a
-non-empty `message` field. The message is the WASM first-lock script bytecode.
+non-empty `message` field. The message is the verifier multiproof container.
 The signature is over the message.
 
 A detached signature (empty `message` field) is invalid for a VLAD. A VLAD
 with a detached `Multisig` MUST be rejected by the decoder.
 
-### [WASM Validation](#wasm-validation)
+### [Container-Form Validation](#container-form-validation)
 
-The `message` field of the inner `Multisig` MUST begin with the WASM binary
-magic bytes: `0x00 0x61 0x73 0x6d` (the ASCII string `\0asm`). A VLAD whose
-message does not begin with these bytes is invalid and MUST be rejected by
-the decoder.
+The `message` field of the inner `Multisig` MUST be a verifier multiproof
+container. The message opens with the `multiproof-evidence` multicodec
+sigil: the codec `0xd04001`, encoded as the varuint bytes `0x81 0x80 0xc1
+0x06`. Behind the sigil the header carries the container version tag and
+the container role id, and behind the header the container carries the
+family, the purpose, the comment, the attribute table, and the framed
+family payload the multi-proof container model defines. The
+[multi-proof specification][11] defines the container wire fully.
 
-The VLAD does not interpret the WASM beyond the magic header. The WASM is
-opaque bytes to the VLAD. The `Script` type that executes the WASM lives in
-`provenance-log`, not in the VLAD crate. The VLAD only carries the bytes.
+```
+<message> ::= 0x8180c106 0x40 0x00 <container body>
+                   ^              ^                 ^
+                  /              /                 /
+    multiproof-evidence sigil   version tag 64    verifier role id 0
+```
+
+The VLAD layer checks exactly three header fields and nothing deeper. A
+message MUST be rejected by the decoder when any of the three checks
+fails:
+
+- the leading varuint does not decode to the `multiproof-evidence` sigil,
+  including a message that decodes no leading varuint at all,
+- the second varuint is not the container version tag `64`,
+- the third varuint is not the verifier role id `0`.
+
+The container version tag is what makes the retired message forms reject
+at decode: it is an internal layout tag, not a codec row, and no earlier
+message form puts its value in that slot.
+
+The family, the purpose, the comment, the attribute table, and the framed
+payload are the container producer's business. The payload of a verifier
+container is the encoded verifier program the provenance-log executor
+consumes. The VLAD does not interpret the container beyond the three
+header fields; the VLAD only carries the bytes. The verifier program and
+the executor that runs it live in `provenance-log`, not in the VLAD crate.
 
 A null VLAD (whose inner `Multisig` is `Multisig::null()`) is exempt from
-both the combined-signature and WASM-magic validation at the VLAD layer.
+both the combined-signature and container-form validation at the VLAD layer.
 The null VLAD is a sentinel value, and a provenance log MUST NOT accept
 it as a log identifier: the log layer rejects the null VLAD.
 
@@ -200,8 +228,9 @@ encoding. The `From<Vlad> for Vec<u8>` implementation produces this layout.
 
 The VLAD is decoded by reading the sigil, confirming it is `0x1207`, then
 reading the `Multisig`. After decoding, the VLAD is validated: the inner
-`Multisig` must be combined (non-empty message) and the message must begin
-with the WASM magic bytes.
+`Multisig` must be combined (non-empty message) and the message must carry
+the verifier multiproof container form (the `multiproof-evidence` sigil,
+the container version tag, and the verifier role).
 
 A VLAD may be multibase-encoded for text representation. The preferred base
 encoding is `Base32Lower`. The `EncodedVlad` type (from `multi-vlad`) handles
@@ -212,19 +241,19 @@ multibase encoding and decoding.
 A VLAD is verified by checking the signature in the inner `Multisig` against
 the ephemeral public key. The `Vlad::verify(&self, mk: &Multikey)` method
 performs this check. It calls `mk.verify_view()` and verifies the `Multisig`
-signature over the WASM message.
+signature over the container message.
 
 This proves the VLAD was created by someone who held the private half of the
 ephemeral key pair.
 
-That signature over the WASM message is the VLAD's binding: an ephemeral
-combined signature over the first-lock WASM bytes. The VLAD layer carries
-the bytes and validates their shape; the log layer carries the
+That signature over the container message is the VLAD's binding: an ephemeral
+combined signature over the first-lock verifier container bytes. The VLAD
+layer carries the bytes and validates their shape; the log layer carries the
 enforcement duty:
 
 - A provenance log built on a VLAD MUST verify that the bytes of its
-  first-lock script equal `vlad.message()` byte for byte, so the script
-  that runs is the script the VLAD signed.
+  first-lock container equal `vlad.message()` byte for byte, so the
+  container that runs is the container the VLAD signed.
 - A provenance log MUST reject the null VLAD as its identifier.
 
 The VLAD construction carries no content addressing and no hash over its
@@ -295,49 +324,60 @@ sigil (`0x1207`) followed by the `Multisig` encoding.
    supported by `multi-key` may be used (Ed25519, Lamport, etc.). Lamport
    keys are one-time, which is a natural fit for a VLAD (it signs exactly one
    message).
-2. Write the WASM first-lock script. The script embeds the ephemeral public
-   key and the signing public key as constants. The script logic verifies
-   signatures and public key matches when executed by the wacc VM.
-3. Sign the WASM bytecode with the ephemeral private key. This creates a
-   combined `Multisig` with the WASM as the `message` field and the signature
-   over the WASM.
+2. Produce the verifier multiproof container. The container opens with the
+   `multiproof-evidence` sigil (`0xd04001`) and carries the container
+   version tag `64` and the verifier role `0` in its header. Behind the
+   header the container carries the family, the purpose, the comment, the
+   attribute table, and the framed family payload the multi-proof container
+   model defines. The payload is the encoded verifier program the
+   provenance-log executor consumes; in a provenance-log deployment the
+   container derives from the log's policy data.
+3. Sign the container bytes with the ephemeral private key. This creates a
+   combined `Multisig` with the container as the `message` field and the
+   signature over the container.
 4. Prefix the `Multisig` with the VLAD sigil (`0x1207`, encoded as the
    varuint `0x87 0x24`). This produces the multiformat-encoded VLAD value.
 5. Destroy the ephemeral private key (zeroize the memory, drop the key
    material).
 
 The VLAD is now permanent. It cannot be forged without the ephemeral private
-key, which is destroyed. The WASM first-lock script is committed to by the
-signature and is immutable.
+key, which is destroyed. The verifier multiproof container is committed to by
+the signature and is immutable.
 
 ### [VLAD-to-Genesis Linkage](#vlad-to-genesis-linkage)
 
 The VLAD is cryptographically linked to the genesis (first) entry of a
 provenance log. The linkage is bidirectional and unforgeable.
 
-The WASM first-lock script (carried as `vlad.message()`) is used as the
-`first_lock` of the plog. The plog `Log` builder seeds
-`first_lock = Script::Bin(root_key, vlad.message())`. When `Log::verify()`
-runs, it executes the WASM first-lock script through the wacc VM to authorize
-the genesis entry.
+The verifier multiproof container (carried as `vlad.message()`) is used as
+the `first_lock` of the plog. The plog `Log` builder seeds the log's first
+lock from `vlad.message()`. When `Log::verify()` runs, it executes the lock
+containers through the multi-proof executor to authorize the genesis entry.
 
-The WASM script verifies two signatures on the genesis entry:
+The genesis install carries the root pattern: the root key path carries
+exactly one verifier container, the container the VLAD signs. The
+log-foot genesis authorizes the log's first entry under the VLAD first
+lock, and that first lock is the root key path's lock verifier container,
+so the genesis Vlad's message carries the verifier container form. The
+genesis builders of `multi-vlad` check the container form — the
+`multiproof-evidence` sigil, the version tag, and the verifier role —
+before the signing state. The other genesis class is the fork-child
+genesis: the parent governing verifier container at the fork point stays
+the child genesis's first lock, so the fork-child Vlad's own message
+carries no root-pattern duty.
 
-1. The `"signing"` proof — a signature over the entry-without-proofs by the
-   signing key.
-2. The `"ephemeral"` proof — a signature over the entry-without-proofs by the
-   ephemeral key (the same key that signed the VLAD).
+At run time the paired prover container prepares the run state the
+executor uses when it runs the verifier container: a prover multiproof
+container carried by the log's unlock side sets up the stack state, and
+the verifier container executes against it.
 
-The WASM script also verifies that the entry's `/peer/pubkey` and
-`/peer/ephemeral_pubkey` match the public keys embedded as constants in the
-WASM.
-
-This creates a bidirectional link: the VLAD commits to the WASM, the WASM
-commits to the public keys, and the genesis entry commits to the VLAD (the
-entry's `vlad` field equals the VLAD). An attacker cannot forge a new VLAD
-for an existing plog (the ephemeral key is destroyed), and an attacker who
-compromises the signing key cannot forge a new genesis entry (the WASM
-requires the ephemeral proof).
+This creates a bidirectional link: the VLAD commits to the verifier
+container, the container carries the verifier program the executor runs,
+and the genesis entry commits to the VLAD (the entry's `vlad` field
+equals the VLAD). An attacker cannot forge a new VLAD for an existing plog
+(the ephemeral key is destroyed), and an attacker who compromises the
+signing key cannot forge a new genesis entry (the verifier container is
+the signed root lock).
 
 ### [Relationship to `wacc` and `provenance-log`](#relationship-to-wacc-and-provenance-log)
 
@@ -361,3 +401,4 @@ and `Cid` type, but not on `multi-vlad`.
 [8]: https://github.com/cryptidtech/provenance-specifications/blob/main/specifications/multi-sig.md
 [9]: https://github.com/cryptidtech/provenance-specifications/blob/main/specifications/multi-key.md
 [10]: https://github.com/cryptidtech/provenance-specifications/blob/main/specifications/provenance-logs.md
+[11]: https://github.com/cryptidtech/provenance-specifications/blob/main/specifications/multi-proof.md

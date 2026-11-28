@@ -4,7 +4,7 @@
 |------:|-------------|--------|--------------|-------|
 | 1 | Update the program-container and statement-model specifications | Complete | Passed | |
 | 2 | Update the genesis-construction specifications | Complete | Passed | |
-| 3 | Extend the program-container wire with the public-input block and new instruction set | Not Started | Not Run | |
+| 3 | Extend the program-container wire with the public-input block and new instruction set | Complete | Passed | Wire verified against multi-transcript.md 0.2.0; independent review passed. Unknown zoo tag uses `UnknownInstruction`; deposit mismatch is the Phase 4 host surface. The multi-proof host compile break is the known intermediate state and Phase 4 owns it. |
 | 4 | Rework the two-stage executor to the deposit-table handoff | Not Started | Not Run | |
 | 5 | Add the prover-bytes builder API | Not Started | Not Run | |
 | 6 | Add the two-leaf VLAD ceremony and clean multi-vlad | Not Started | Not Run | |

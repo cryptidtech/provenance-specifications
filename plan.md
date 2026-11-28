@@ -3,7 +3,7 @@
 | Phase | Description | Status | Verification | Notes |
 |------:|-------------|--------|--------------|-------|
 | 1 | Update the program-container and statement-model specifications | Complete | Passed | |
-| 2 | Update the genesis-construction specifications | Not Started | Not Run | |
+| 2 | Update the genesis-construction specifications | Complete | Passed | |
 | 3 | Extend the program-container wire with the public-input block and new instruction set | Not Started | Not Run | |
 | 4 | Rework the two-stage executor to the deposit-table handoff | Not Started | Not Run | |
 | 5 | Add the prover-bytes builder API | Not Started | Not Run | |

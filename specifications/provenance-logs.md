@@ -1,5 +1,5 @@
 # Provenance Logs Specification
-**Version: 0.0.2** \
+**Version: 0.0.3** \
 **Status: Pre-draft** \
 © 2024 Cryptid Technologies, Inc.
 
@@ -29,7 +29,9 @@ This specification is subject to the [Community Specification License 1.0][3]
       4. [Unlock Containers](#unlock-containers)
       5. [Lock Containers](#lock-containers)
       6. [Resolving Competing Entries](#resolving-competing-entries)
-   8. [Forking Provenance Logs](#forking-provenance-logs)
+   8. [The Canonical VLAD Verifier Program](#the-canonical-vlad-verifier-program)
+   9. [The Canonical Genesis Construction](#the-canonical-genesis-construction)
+10. [Forking Provenance Logs](#forking-provenance-logs)
       1. [Example Forking Using Delegation](#example-forking-using-delegation)
 
 ## [Foreword](#foreword)
@@ -110,6 +112,39 @@ This version (0.0.2) amends the validation flow and the evidence rules:
 - script selection ties govern only which verifier bytes run for a key path;
   they are not a competing-entry rule
 
+This version (0.0.3) records the following changes from the 0.0.2 text:
+
+- the canonical VLAD verifier program and the canonical genesis
+  construction become explicit sections: the genesis VLAD carries a
+  verifier program with a public-input block, and the ceremony fixes the
+  two-leaf VLAD order, the recovery tier, the entry ops, the zeroization,
+  and the atomic publication
+- the deposit-table handoff replaces the earlier run-state handoff
+  wording: the unlock container records the deposit table, the verifier
+  `open` loads it fail-closed as its first instruction, and the verifier
+  run re-traces its own absorb history
+- `/locks/<n>` becomes a resolvable view on an entry: its value is the
+  canonical byte encoding of the entry's lock position `n`
+- the standing-lock rules: the standing root lock program anchors
+  `/keys/primary` and `/keys/recovery`, and a resolved state key MUST
+  equal the evidence's public-key attribute and any declared
+  public-input pin, a three-way byte equality whose mismatch rejects
+  fail-closed
+- the recovery tier: the ceremony backs it with a real t-of-n Lamport
+  threshold share set whose shares are real material in holders'
+  possession, the one-time guard records each consumed share leaf, the
+  site persists that guard state, and a repeated share leaf rejects
+  fail-closed
+- the leaf budget: two-leaf pools rotate per entry, each published key
+  pays its own possession proof, and each rotation entry publishes its
+  successor key and its successor's possession proof
+- the trust-on-first-use note and the ceremony-window risk note: a fresh
+  site pins the genesis materials at first contact and has no
+  out-of-band method to detect a competing genesis, and the ephemeral
+  secret exists only between minting and publication
+
+This release has no compatibility path.
+
 ### [Normative References](#normative-references)
 
 This document refers to `nonce` values. The normative reference for which can
@@ -128,11 +163,11 @@ can be found in the [Multi-Hash specification][10].
 
 This document refers to the multiproof statement containers and the container
 programs that authorize the entries of a log. The normative reference for which
-can be found in the [Multi-Proof Specification][11].
+can be found in the [Multi-Proof Specification][11] (0.5.0).
 
 This document refers to the program containers and the instruction vocabulary
 the container runs execute. The normative reference for which can be found in
-the [Multi-Transcript Specification][12].
+the [Multi-Transcript Specification][12] (0.2.0).
 
 This document refers to `vlad`s. The normative reference for which can be found
 in the [vlad specification][9].
@@ -220,9 +255,10 @@ recent entry's link.
 
 The log's authorization runs on containers: each entry's `locks` hold
 verifier multiproof containers whose framed programs the executor runs,
-the entry's `unlock` holds an explicit prover multiproof container that
-sets up the run state, and the entry's named proofs carry the evidence
-the acceptance gate collects. When an entry's proof data decodes as a
+the entry's `unlock` holds an explicit prover multiproof container whose
+push-only program records the deposit table, and the entry's named proofs
+carry the evidence the acceptance gate collects. When an entry's proof
+data decodes as a
 container of [Multiproof Evidence](#multiproof-evidence), the evidence
 container and its purpose are what the paired container runs verify, and
 the key the entry publishes and the key-path it modifies are the claims
@@ -324,8 +360,8 @@ in the key-value store as well as the data in the entry which carries it.
 
 The runtime hosts no virtual machine: the [wacc][8] VM leaves the provenance
 stack and keeps its archive, and the containers run as the program runs of
-the [Multi-Transcript Specification][12] — an explicit unlock container
-prepares the run state, then the verifier container executes.
+the [Multi-Transcript Specification][12] (0.2.0) — an explicit unlock
+container records the deposit table, then the verifier container executes.
 
 ### [Multiproof Evidence](#multiproof-evidence)
 
@@ -346,6 +382,15 @@ purposes map onto the log's two kinds of update events:
   the entry's published key byte for byte and its `key-algorithm`
   attribute to the published key's codec, and its freshness digest binds
   the statement to the pending entry's position.
+
+A key the scheme-suite registry of the [Multi-Proof Specification][11]
+(0.5.0) classifies `one-time` consumes one leaf per possession proof, and
+the one-time guard of that specification records each consumed leaf while
+the site persists the guard state. The leaf budget of the log is the
+rotation cadence of that consumption: two-leaf pools rotate per entry.
+Each published key pays its own possession proof. Each rotation entry
+publishes its successor key and its successor's possession proof, so the
+published chain never runs ahead of an unpublished proof.
 
 The verification is one pipeline over one update record (`UpdateContext`
 in the reference implementation). The verifying host composes the record
@@ -393,9 +438,10 @@ The proposal content of a proposed entry is the canonical binary
 encoding of the entry's `ops` region in the entry's binary layout order:
 the varuint count the region introduces and the mutation operations it
 carries. The container regions and the proofs map are not part of the
-proposal content; the unlock container is itself a statement over the
-freshness the content composes, and the lock containers speak through the
-pairing that runs their framed programs over the composed record. An
+proposal content, and the unlock container is not part of it either: the
+unlock side verifies over the challenge the paired verifier run re-traces
+from the freshness the content composes, and the lock containers run their
+framed programs over the composed record. An
 entry with no mutation operations encodes an empty `ops` region, and the
 log's foot (genesis) entry encodes its region the same way as every other
 entry. Two proposed entries whose `ops` regions differ derive different
@@ -403,11 +449,11 @@ freshness digests, so evidence minted for one proposal never verifies
 against the other: one piece of evidence covers one update record.
 
 The runs of the pipeline are the two-stage program runs the
-[Multi-Transcript Specification][12] defines. Each lock container's
-family payload frames one verifier program of the pairing, and the
-executor derives the pairing's prover program from it — the derivation is
-the only source of the prover side, so no prover program of a pairing
-originates anywhere else. A log carries its governing verifier containers
+[Multi-Transcript Specification][12] (0.2.0) defines. Each lock container's
+family payload frames one verifier program of the pairing, and the unlock
+container carries the pairing's push-only prover program: the prover side
+carries `push` steps only, and no prover program of a pairing carries an
+absorb step. A log carries its governing verifier containers
 in the entry's lock list, in root-to-leaf order: the pairing runs the list
 in order and the first verifying pairing wins, and a container whose
 `context` attribute names a key path binds the pending record's published
@@ -421,32 +467,33 @@ multiproof container the VLAD carries as its signed message: the VLAD's
 message MUST carry the verifier multiproof container form — the message
 opens with the `multiproof-evidence` sigil, the container version tag,
 and the verifier role id of the [Multi-Proof Specification][11] — and a
-log MUST seed its first lock from the VLAD's message, so the container
-the pairing runs is the container the VLAD signed, and MUST reject the
-null VLAD as its identifier. The reference implementation frames one
-canonical verifier program for a lock: the program that opens the
-pairing's namespace, runs the freshness, path, and key binding checks,
-re-traces the canonical statement steps, and closes with the signature
-check over the recorded `sign-message` challenge against the signature
-key the log state publishes at its anchor key path.
+log MUST seed its first lock from the VLAD's message, `vlad.message()`, so
+the container the pairing runs is the container the VLAD signed, and MUST
+reject the null VLAD as its identifier. The reference implementation frames one
+canonical verifier program for a lock: the program that opens the deposit
+table the pairing's unlock records, runs the freshness, path, and key
+binding checks, re-traces the canonical statement steps, and closes with
+the signature check over the `sign-message` squeeze its own `challenge`
+step squeezes against the signature key the log state publishes at its
+anchor key path.
 
-The pairing handoff carries the sealed run state. The prover run (the
-unlock flow) consumes the evidence and the entry-composed position
-record, absorbs the statement steps the derivation lists, and seals the
-run state under the pairing's namespace; the sealed state is the only
-state the paired verifier run consumes. The verifier run (the lock flow)
-opens the sealed state, re-traces the same labeled steps, derives its
-verification challenge from the state the seal checkpoint carries, and
-runs the binding checks and the family verification over that challenge.
-A program that carries a family check instruction of its own had its
-family verification run inside the program; a program that carries none
-delegates to the recorded `sign-message` squeeze, and the unlock
-container's proof material verifies for it. The final verdict is the
-pairing's half of the authorization: the pairing run is one
-lock-container run whose verdict is that key path's step-6 success
-value, under the acceptance steps of [Validating a Proposed
+The pairing handoff carries the deposit table. The prover run (the
+unlock flow) resolves its `push` data ids over the evidence and the
+entry-composed position record and records the deposit table: the
+deposit table is the only state the paired verifier run consumes. The
+verifier run (the lock flow) opens the deposit table fail-closed as its
+first instruction, re-traces its own labeled absorb steps, squeezes its
+challenges from its own re-traced history, and runs the binding checks
+and the family verification over the squeezes it re-derived. A program
+that carries a family check instruction of its own had its family
+verification run inside the program; a program that carries none
+delegates to the `sign-message` squeeze it squeezes from its own
+history, and the unlock container's proof material verifies for it. The
+final verdict is the pairing's half of the authorization: the pairing
+run is one lock-container run whose verdict is that key path's step-6
+success value, under the acceptance steps of [Validating a Proposed
 Entry](#validating-a-proposed-entry). The program wire and the caps that
-bound the runs are the [Multi-Transcript Specification][12]'s.
+bind the runs are the [Multi-Transcript Specification][12] (0.2.0)'s.
 
 ### [Validating a Proposed Entry](#validating-a-proposed-entry)
 
@@ -458,18 +505,18 @@ done following a very specific order of operations:
    into one
    key-value store to establish the proposed state. DO NOT apply the `ops`
    mutations from the proposed entry.
-3. Load the unlock container from the proposed entry: the pairing of each
-   lock container with the unlock container runs the lock's derived
-   prover program over the unlock container to seal the run state the
-   lock's verifier program consumes.
+3. Load the unlock container from the proposed entry: the unlock
+   container is an explicit prover multiproof container whose push-only
+   program records the deposit table, and the deposit table is the only
+   state the lock runs consume.
 4. Apply the mutations for each entry in the log, from the foot (first) to the
    head (last), to the other key-value store to establish the current state of
    the log for the lock container execution.
 5. Execute each lock container from the current entry in root to leaf order. For
    each lock container, clone the proposed-state store from step 2 and the
-   prover run state from step 3 into a fresh pairing run and execute it.
-6. The first lock container whose pairing reports SUCCESS wins; all other
-   verdicts indicate a failure, and an entry for which no pairing
+   deposit table from step 3 into a fresh verifier run and execute it.
+6. The first lock container whose run reports SUCCESS wins; all other
+   verdicts indicate a failure, and an entry for which no lock run
    reports SUCCESS rejects.
 7. Compose the update record from the parsed proposed entry and the committed
    log state alone, per [Multiproof Evidence](#multiproof-evidence): every
@@ -511,19 +558,38 @@ one of two classes only: the log-foot entry under the VLAD first lock, and
 the fork-child genesis under the parent governing container at the fork
 point. Both genesis classes keep the key-publication evidence duty of the
 gate, and both install the multiproof lock containers with the root pattern
-of [The Root Lock Container](#the-root-lock-container). No in-place
-migration entry exists.
+of [The Root Lock Container](#the-root-lock-container). The log-foot
+genesis installs through the canonical genesis construction of [The
+Canonical Genesis Construction](#the-canonical-genesis-construction): its
+first lock is the canonical genesis verifier container the VLAD signs,
+and the run that validates it checks leaf 0 first and leaf 1 second. The
+affected-path authorization duty of the gate is the genesis run's own
+authorization: the `/proofs/entry/` genesis authorization evidence and
+the leaf order it verifies satisfy that duty for the standing-key paths
+the entry's ops install, and the key-publication evidence duty stays per
+published standing key. The fork-child genesis keeps the parent governing
+container at the fork point
+as the first lock its VLAD carries, and `Log.first_lock` seeds from
+`vlad.message()` in both classes. No in-place migration entry exists.
 
 ### [Program Instructions](#program-instructions)
 
 The executor exposes the instruction vocabulary of the [Multi-Transcript
-Specification][12] to the runs: a data id is opaque to the program, and
-the executor resolves it from the run context — the evidence container's
-attributes, the position fields of the pending entry, key-value paths
-over the log state such as the `/entry/` field paths, the caller's
-supplied byte material, and the values a prover run deposited earlier. A
+Specification][12] (0.2.0) to the runs: a data id is opaque to the
+program, and the executor resolves it from the run context — the
+evidence container's attributes, the position fields of the pending
+entry, key-value paths over the log state such as the `/entry/` field
+paths, the `/proofs/<name>` paths, and the `/locks/<n>` paths, the
+caller's supplied byte material, the values of a verifier container's
+public-input block, and the values a prover run deposited earlier. A
 data id the executor cannot resolve fails the run closed. The
 instructions a verifier program of a log carries:
+
+**open**
+: The first instruction of a verifier program of a pairing, and no
+other instruction may precede it. The run opens the deposit table its
+paired prover run deposited: an open that finds no deposit table, or a
+malformed one, fails closed.
 
 **check-freshness**
 : Compares the evidence container's freshness attribute with the
@@ -548,8 +614,8 @@ names the published key's codec.
 **check-signature**
 : Verifies the proof material of the unlock container over the recorded
 challenge using the key the data id resolves to — a key-value path over
-the run state; increments the check counter when it fails. This
-instruction understands the [Multi-Key][7] and [Multi-Sig][6]
+the log state. The check increments the check counter when it fails.
+This instruction understands the [Multi-Key][7] and [Multi-Sig][6]
 formats and is able to verify any digital signature they support.
 
 **check-evidence**
@@ -558,12 +624,55 @@ run's governing declaration, the addressed slot MUST admit the
 evidence container it verifies, and a slot the declaration does not
 declare fails closed.
 
-The prover side of a pairing carries the absorb, seal, and push
-instructions: the prover run absorbs the statement steps the derivation
-lists, pushes the values the pairing carries into the run state, and
-seals it; the verifier run opens the sealed state and re-traces the same
-steps. The full instruction table and the caps that bound a program and
-its run are the [Multi-Transcript Specification][12]'s.
+**push-data**
+: The argument field is one key-value path. The run pushes the value the
+path resolves into the run's data, where the program's checks consume
+it, and the pushed values carry to-be-verified data only.
+
+**push-proof**
+: The argument fields are one key-value path and one expected type. The
+run resolves the path to a proof payload, binds the payload to the
+expected type, and pushes it into the run's data, and a payload that
+does not carry the expected type fails the instruction closed.
+
+**push-vlad-signature**
+: The instruction carries no argument fields. The run pushes the VLAD's
+own combined signature — the container-internal identity commit
+`check-combined-signature` verifies — into the run's data, and the
+pushed values carry to-be-verified data only.
+
+**check-combined-signature**
+: The argument field is one key id, and the key id MUST be a
+`public:<n>` public-input id of the running container's public-input
+block. The check verifies the pushed combined signature: its embedded
+message MUST be non-empty and MUST equal the executing container's
+canonical verifier-container bytes byte for byte, and the check fails
+closed on the comparison. The signature verifies under the key the key
+id resolves to, and that key comes from the public-input block, never
+from the deposits.
+
+**check-detached-signature**
+: The argument field is one key id with the same public-input rule as
+`check-combined-signature`. The check verifies the pushed detached
+signature over the squeeze the run's own `challenge` step recorded
+earlier in the program: its embedded message MUST be empty, and an
+embedded message rejects.
+
+**and**
+: The argument fields are two step references, each the zero-based
+position of a check step earlier in the same program. The `and` step
+succeeds only when both referenced checks succeeded in this run, and a
+verifier program that composes the zoo checks ends with one `and`
+verdict.
+
+The role split of a pairing is the [Multi-Transcript Specification][12]
+(0.2.0)'s: the prover program of a pairing carries `push` steps only
+and records the deposit table, and the verifier program carries `open`,
+the absorb and challenge steps it re-traces, and the checks above. The
+verifier run squeezes its challenges only from its own re-traced
+history. The full instruction table, the caps that bound a program and
+its run, and the public-input block rules are the
+[Multi-Transcript Specification][12] (0.2.0)'s.
 
 ### [Unlock Containers](#unlock-containers)
 
@@ -574,7 +683,9 @@ the event's actor claims, and its family payload carries the proof
 material the paired verifier program resolves. The unlocking entry
 references the proof and the other entry values to provide a solution to
 one of the governing lock containers of the current head entry of the
-provenance log. By convention, when the pairing of the proposed new
+provenance log, and its family payload carries the pairing's push-only
+prover program whose steps deposit the proof material and the entry
+values the paired verifier program's checks consume. By convention, when the pairing of the proposed new
 entry runs, the run context resolves the pending entry's values through
 the following key paths:
 
@@ -588,6 +699,8 @@ the following key paths:
  │    ├─ "seqno"
  │    ├─ "ops"
  │    ╰─ "unlock"
+ ├─┬─ "locks/"
+ │  ╰─ "<n>"
  ╰─┬─ "proofs/"
     ╰─ "<name>"
 ```
@@ -598,32 +711,34 @@ field paths carry
 each field's canonical encoding, and `/entry/lock` is deliberately not
 exposed — the lock containers' framed programs are what a pairing runs,
 not bytes a program resolves. The proofs are accessed via dynamic
-`/proofs/<name>` paths, the named proofs of the entry's proofs map.
+`/proofs/<name>` paths, the named proofs of the entry's proofs map. The
+`/locks/<n>` paths are the resolvable view on the entry's lock list: the
+value of `/locks/<n>` is the canonical byte encoding of the entry's lock
+at position `n`, and a position the entry's lock list does not carry
+fails the resolution closed.
 
 An example unlock container for authorizing a verifier program that
 closes with a `check-signature` check looks like this, in shape. The
-governing lock container frames the pairing's verifier program; the
-executor derives the pairing's prover program from it — the derivation
-copies the absorb list and the challenge specification the verifier
-program carries — and runs it over the unlock container. The prover run
-absorbs the statement steps the derivation lists, pushes the values the
-pairing carries into the run state — the author's claim values and the
-entry values the pairing binds through the `/entry/` key paths above —
-and seals the run state under the pairing's namespace. The sealed run
-state, not a parameter stack, is what the paired verifier program opens.
+governing lock container frames the pairing's verifier program, and the
+unlock container carries the pairing's prover program: a push-only
+program whose steps deposit the values the pairing carries — the
+author's claim values and the entry values the pairing binds through the
+`/entry/` key paths above — into the deposit table. The deposit table,
+not a parameter stack, is the only state the paired verifier program
+opens.
 
-In the canonical pairing, the `sign-message` squeeze the run records is
-the challenge the unlock container's proof material signs: the proof
-material verifies against the signature key the log state publishes at
-the run's anchor key path, and the freshness derivation binds the
-evidence to the pending entry's position — the position values and the
-proposal content, the entry's `ops` region of
-[Multiproof Evidence](#multiproof-evidence), never the entry's own
-container bytes. The unlock statement therefore carries no dependence on
-the entry's container regions: a builder composes the pending position
-from the entry's ops, seals the unlock over that position, and builds the
-entry around the sealed unlock, and no value the freshness binds changes
-in that composition.
+In the canonical pairing, the `sign-message` squeeze the verifier run
+squeezes from its own re-traced absorb history is the challenge the
+unlock container's proof material signs: the proof material verifies
+against the signature key the log state publishes at the run's anchor
+key path, and the freshness derivation binds the evidence to the pending
+entry's position — the position values and the proposal content, the
+entry's `ops` region of [Multiproof Evidence](#multiproof-evidence),
+never the entry's own container bytes. The unlock statement therefore
+carries no dependence on the entry's container regions: a builder
+composes the pending position from the entry's ops, mints the unlock
+evidence over that position, and builds the entry around the unlock, and
+no value the freshness binds changes in that composition.
 
 ### [Lock Containers](#lock-containers)
 
@@ -790,22 +905,21 @@ verifier program its family payload frames. The program over the
 `"/keys/primary"` state key carries this shape — the canonical lock program
 of the reference implementation, with the id the check resolves:
 
-1. `open` — the pairing's namespace, the seal id the paired prover run
-   seals the run state under;
+1. `open` — the deposit table the paired prover run deposited, which
+   the run loads fail-closed as its first instruction;
 2. `check-freshness` — the position-derived freshness of the pending
    record;
 3. `check-path` — the subject, position, and context bindings of the
    evidence;
 4. `check-key` — the publication binding of the evidence;
 5. the canonical labeled `absorb` steps — the fourteen labeled steps of
-   the statement derivation, which the paired prover run already
-   absorbed and the derivation re-traces here;
+   the statement derivation, whose values the run context resolves and
+   the program order fixes;
 6. `check-signature` — the key id `keys/primary` and the `sign-message`
    label: the proof material of the unlock container verifies against the
-   signature key the run state publishes at `/keys/primary`, over the
-   recorded `sign-message` squeeze, which the program's own `challenge`
-   step squeezes over the re-traced absorb history the `open` pairs
-   against the sealed state.
+   signature key the log state publishes at `/keys/primary`, over the
+   `sign-message` squeeze the program's own `challenge` step squeezes
+   from the absorb history the run re-traced.
 
 Since lock containers are associated with a key-path which specifies when/if it is
 executed, the above program will always reference the signature key associated
@@ -824,10 +938,18 @@ The `check-signature` check above resolves the
 key-path referencing the public key to use from the run context. The
 check expects the proof material of the unlock container to carry one
 [Multi-Sig][6] encoded
-digital signature of the same kind as the public key, and the recorded
-challenge of the run just below it. It
-checks the signature over the recorded `sign-message` challenge, and if
-it is valid, the check succeeds and the run reports its verdict.
+digital signature of the same kind as the public key. It checks the
+signature over the `sign-message` squeeze the run's own `challenge`
+step squeezes from its re-traced absorb history, and if the signature
+is valid, the check succeeds and the run reports its verdict.
+
+The state key the check resolves to backs one more rule, the three-way
+key equality of the standing locks: the value the state key publishes,
+the `public-key` attribute the evidence carries, and the key a
+public-input pin of the program declares — when the program carries the
+pin — MUST equal byte for byte, and any mismatch of the three rejects
+the run fail-closed. A state key that publishes no value fails the
+check closed.
 
 Lock containers may themselves frame programs that carry several ordered
 checks standing in for logical "and" and "or" combinations of the check
@@ -1030,10 +1152,35 @@ so the count is the declared check position the winner rules compare.
 Genesis installs the root pattern. The two genesis classes the acceptance
 gate authorizes — the log-foot entry under the VLAD first lock, and the
 fork-child genesis under the parent governing container — both carry the
-lock set of the pattern. A proposal that changes the locks of the `"/"`
+lock set of the pattern. The log-foot genesis's first lock is the
+canonical genesis verifier container the VLAD signs, the fork-child
+genesis keeps its parent governing container as the first lock its VLAD
+carries, and both classes seed `Log.first_lock` from `vlad.message()`.
+A proposal that changes the locks of the `"/"`
 key path MUST reinstall the pattern: the root locks after the proposal
 carry the same declaration order. A proposal that changes `"/"` and does
 not reinstall the pattern rejects with a named root-pattern error.
+
+The standing root lock program anchors the two key paths the log state
+stands on: its single-key check resolves its key id at `/keys/primary`,
+the log's active signature key, and its recovery-threshold check
+resolves its key id at `/keys/recovery`, the log's threshold set. The
+canonical genesis construction of
+[The Canonical Genesis Construction](#the-canonical-genesis-construction)
+installs both keys, and the anchors do not move through a rotation — a
+rotation entry publishes its successor key and its successor's
+possession proof, and the standing locks stay installed over the same
+anchor paths.
+
+The recovery tier is the threshold set the `/keys/recovery` anchor
+backs. The genesis ceremony backs the anchor with a real t-of-n Lamport
+threshold share set whose shares are real material in the holders'
+possession, and the threshold evidence a recovery entry verifies proves
+possession of `t` shares of that set. Each consumed share is a one-time
+leaf: the one-time guard of the [Multi-Proof Specification][11] (0.5.0)
+records the leaf index of every share a run consumes, the site persists
+that guard state, and an evidence whose share leaf is already recorded
+rejects the entry fail-closed.
 
 Governing declarations use one-time codec classes only: every slot that
 the declaration of a governing lock container admits carries the
@@ -1100,6 +1247,160 @@ evidence set verifies against at most one of them. Two competitors of equal
 content are the same entry, not a rivalry. The rule therefore always ends
 with exactly one winner: the winner enters the log through the normal append
 path, and every loser is a rejected proposal.
+
+## [The Canonical VLAD Verifier Program](#the-canonical-vlad-verifier-program)
+
+The reference implementation frames one canonical verifier program for
+the log-foot genesis: the canonical genesis verifier container the VLAD
+signs. The container is a verifier multiproof container of the
+[Multi-Proof Specification][11] (0.5.0): its header carries the
+`multiproof-evidence` sigil, the container version tag, and the verifier
+role id, its attribute table carries the genesis statement attributes,
+and its family payload frames the canonical program. The VLAD's combined
+signature is over the container's canonical verifier-container bytes,
+the log seeds `Log.first_lock` from `vlad.message()`, and the container
+the pairing runs is the container the VLAD signed, byte for byte.
+
+The canonical genesis verifier program carries this shape:
+
+1. `open` — the deposit table the paired prover run deposited, which
+   the run loads fail-closed as its first instruction.
+2. the canonical `absorb` steps in canonical order: `public:<0>`, then
+   `public:<1>`, then `public:<2>` — the protocol label, the protocol
+   version, and the sponge mode the public-input block carries — then
+   `public:<3>`, the ephemeral genesis public key octets, then the
+   `/entry/` field ids in the entry's canonical field order (the
+   `/entry/vlad` id among them), then the `/proofs/<name>` ids in
+   canonical name order except `/proofs/entry/`, then the `/locks/<n>`
+   ids in index order.
+3. `challenge` — the `genesis` squeeze: the label is the UTF-8 octets
+   `genesis` and the out-length is 32. The run squeezes it from its own
+   re-traced absorb history, and the traced message is this squeeze.
+4. `push-vlad-signature` — the run pushes the VLAD's own combined
+   signature into the run's data.
+5. `push-proof` — the run resolves the `/proofs/entry/` path, binds the
+   payload to the expected type it names, and pushes the detached
+   genesis authorization into the run's data.
+6. `check-combined-signature` — the leaf-0 check, whose key id is the
+   public-input id `public:<3>`: the combined signature's embedded
+   message MUST equal the executing container's canonical
+   verifier-container bytes byte for byte.
+7. `check-detached-signature` — the leaf-1 check, whose key id is the
+   public-input id `public:<3>`: the detached genesis authorization
+   verifies over the squeeze the `challenge` step recorded.
+8. `and` — the closing verdict whose two step references are the
+   positions of the two genesis checks.
+
+The genesis order checks leaf 0 first and leaf 1 second, in program
+order: the leaf-0 check runs before the leaf-1 check, and the run
+reports its verdict only when both pass through the closing `and` step.
+The one-time guard of the [Multi-Proof Specification][11] (0.5.0)
+records each consumed leaf, the site persists the guard state, and a
+genesis that replays a consumed leaf rejects fail-closed.
+
+The container's public-input block pins the keys the program's checks
+verify under. The block's values are addressable as `public:<n>` data
+ids of the [Multi-Transcript Specification][12] (0.2.0): `public:<0>`
+names the block's first value, and a block of four values carries the
+ids `public:<0>` through `public:<3>`. The genesis signature checks
+address only public-input ids — a key id that names a prover deposit, a
+path, or any other source rejects at decode. The canonical container
+pins the ephemeral two-leaf pair's public key, the key whose secret
+signs exactly two signatures and never persists beyond the window the
+canonical genesis construction defines.
+
+The genesis tail of the program — the two push steps, the two genesis
+signature checks, and the closing `and` — belongs to the genesis
+container alone. The standing locks the later entries install
+frame the canonical lock shape of
+[Example Lock Container](#example-lock-container) instead, and their
+programs close in their own checks over the state key they anchor.
+
+## [The Canonical Genesis Construction](#the-canonical-genesis-construction)
+
+The canonical genesis construction is the ceremony that mints the
+log-foot genesis. The ceremony fixes the standing keys, the ephemeral
+two-leaf pair, the genesis container, the genesis entry, and the
+publication as one construction — an aborted ceremony publishes
+nothing. The steps:
+
+1. Mint the standing keys of the log: the primary single-key pair and
+   the recovery t-of-n Lamport threshold share set of `n` shares with
+   threshold `t`, whose shares are real material in the holders'
+   possession.
+2. Mint the ephemeral depth-1 Lamport-Merkle key pair of the genesis
+   binding: a two-leaf pair whose leaves are leaf 0 and leaf 1, and
+   which signs exactly two signatures.
+3. Compose the genesis position record: a seqno of 0, an empty
+   previous-entry link, an empty lipmaa link, and the entry ops the
+   ceremony fixes — one `update` op per standing key path, which
+   installs the `/keys/primary` value and the `/keys/recovery` value
+   into the log state.
+4. Compose the canonical genesis verifier container of [The Canonical
+   VLAD Verifier
+   Program](#the-canonical-vlad-verifier-program): the header, the
+   attribute table, the public-input block, and the family payload
+   that frames the canonical program.
+5. Sign leaf 0 and mint the VLAD: sign the container's canonical
+   verifier-container bytes with the ephemeral secret, and prefix the
+   combined signature with the VLAD sigil. Leaf 0 is the combined
+   identity commit, the VLAD is its byte form, and the container bytes
+   are `vlad.message()` — the log's `Log.first_lock`.
+6. Run the producer builder of the [Multi-Proof Specification][11]
+   (0.5.0) over the container against the genesis producing context: it
+   traces the canonical absorb list and squeezes the `genesis`
+   challenge, and the unlock's prover run records the deposit table the
+   verifier `open` loads.
+7. Sign leaf 1: the ephemeral secret signs the traced message — the
+   run's own re-derived squeeze — detached. This one signature act is
+   the pair's second and last signature, it mints leaf 1, the detached
+   genesis authorization, and the producer builder emits the genesis
+   unlock's proof material for it.
+8. Zeroize the ephemeral secret after the second signature: the secret
+   is never persisted, the ceremony drops the key material, and no
+   advanced key of the ephemeral pair enters storage.
+9. Assemble the genesis entry: the `vlad` field carries the VLAD, the
+   `prev` and lipmaa links stay empty, the seqno is 0, the `ops`
+   region carries the ceremony's entry ops, the `locks` region carries
+   the lock containers the root pattern installs, the entry carries
+   the genesis unlock, and the proofs map carries the key-publication
+   evidence the acceptance gate demands for each published standing
+   key and the detached genesis authorization at the `/proofs/entry/`
+   name.
+10. Validate the assembled entry through the acceptance steps of
+    [Validating a Proposed Entry](#validating-a-proposed-entry): the
+    structural gate passes, and the first-lock run checks leaf 0 first
+    and leaf 1 second.
+11. Publish atomically: the VLAD, the first lock, the genesis entry,
+    its proofs, and its unlock publish as one unit, and a site adopts
+    the log only from a complete set.
+
+The genesis is the log's trust root, and the construction gives a fresh
+site no out-of-band method to detect a competing genesis: two
+ceremonies over the same human identity produce two valid genesis
+logs, and no evidence beyond first observation ranks one over the
+other. Trust-on-first-use is therefore the admission rule of a fresh
+site: the site pins the genesis materials at first contact — the
+genesis entry, the VLAD, the first lock, and the pinned public-input
+values — and rejects every entry whose chain does not reach the pinned
+genesis.
+
+The ceremony window is the interval between the minting of the
+ephemeral pair and the publication. The ephemeral secret exists only
+inside the window, the two leaves are its only outputs, and the
+zeroization at step 8 destroys the secret before the publication set
+is complete. An observer inside the window — an attacker with read
+access to the minting host between steps 2 and 8 — learns the secret
+before the zeroization and can produce a competing genesis of its own
+under the trust-on-first-use rule above. The window closes at the
+atomic publication, and a published genesis set carries no secret
+material.
+
+The fork-child genesis class follows the same ceremony with one
+binding difference: the container the child's VLAD signs is the parent
+governing container at the fork point, that container stays the
+child's first lock, and the child's standing keys install through its
+first entry's ops under the root pattern.
 
 ## [Forking Provenance Logs](#forking-provenance-logs)
 
@@ -1171,9 +1472,9 @@ validates the new event in the parent log.
 
 When the pairing of the lock container associated with `"/forks/"` executes,
 the framed program's checks pass — the
-`check-signature` over the branch key verifies against the recorded
-`sign-message` challenge — and the run reports its verdict with its check
-count.
+`check-signature` over the branch key verifies over the `sign-message`
+squeeze the run squeezes from its own re-traced absorb history — and the
+run reports its verdict with its check count.
 
 Then the first entry of the child log is created with the child VLAD as its
 VLAD, the prev link set to the link of the parent entry we just created. It
@@ -1197,13 +1498,15 @@ child's initial entry can only have `op` mutations under the
 parent executes correctly and validates the child's first entry.
 
 The unlock container of the first entry in the child log is an explicit
-prover container, like every unlock container: its statement binds the
-entry values and its proof material carries the signature created using the
-`"/forks/child1/pubkey"` key pair. The pairing that validates the child's
-first entry absorbs the entry values through the `/entry/` key paths, seals
-the run state, and the parent's governing container opens the sealed state
-and verifies the proof material over the recorded `sign-message` squeeze
-against the key the parent's state publishes at `"/forks/child1/pubkey"`.
+prover container, like every unlock container: its push-only program
+deposits the entry values and its proof material carries the signature
+created using the `"/forks/child1/pubkey"` key pair. The run that
+validates the child's first entry is the parent governing container's
+verifier run: it opens the deposit table the prover run deposits,
+re-traces its own absorb steps over the `/entry/` key paths, squeezes
+its own `sign-message` challenge, and verifies the proof material
+against the key the parent's state publishes at
+`"/forks/child1/pubkey"`.
 The affected path set of the child's first entry stays under `"/forks/"`,
 because the first entry in the child log only mutates key-paths under
 `"/forks/"`. The context path is `"/forks/child1/"` since that is the

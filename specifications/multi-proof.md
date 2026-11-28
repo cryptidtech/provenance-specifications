@@ -1,5 +1,5 @@
 # Multi-Proof Specification
-**Version: 0.4.0** \
+**Version: 0.5.0** \
 **Status: Draft** \
 © 2026 Cryptid Technologies, Inc.
 
@@ -74,9 +74,9 @@ proof system. The container is a role container: a verifier container carries
 the challenge program and policy material a verification consumes, and a
 prover container carries the proof material a prover produces. Program
 containers pair with the log's unlock and lock flows: a prover container's
-program run produces the sealed run state of a run, and a verifier container's
-program run opens it, re-traces the labeled steps, and returns the verdict
-that authorizes the log update.
+program run records the deposit table of a run, and a verifier container's
+program run opens the deposit table, re-traces the labeled steps, and returns
+the verdict that authorizes the log update.
 
 ### [Current Status](#current-status)
 
@@ -139,6 +139,32 @@ This version (0.4.0) records the following changes from the 0.3.0 text:
   container), renames the `multi-transcript` crate of earlier versions to
   `multi-sponge`, and removes the Wasm script guests
 
+This version (0.5.0) records the following changes from the 0.4.0 text:
+
+- the push-only prover form: the prover program carries only its `push`
+  steps, `absorb` moves wholly to the verifier program, and the
+  intermediate handoff state, its handoff id, and its challenge snapshot
+  leave the design
+- the deposit-table handoff: only the deposit table transfers between
+  the prover run and the verifier run, and a verifier `open` fails
+  closed without a complete one
+- the public-input block of verifier programs and the context-prefix
+  rule: every verifier absorb list starts with the protocol label, the
+  protocol version, and the sponge mode, and the block's values ride
+  the container digest as `public:<n>` data ids
+- the verifier zoo instructions at tags 11 through 16: `and`,
+  `push-data`, `push-proof`, `push-vlad-signature`,
+  `check-combined-signature`, and `check-detached-signature`
+- the producer builder replaces the derive operation: it traces the
+  verifier program's absorb list against the producing context,
+  squeezes the challenge the program's `challenge` instruction names,
+  and emits the proof bytes and the prover container
+- the canonical fourteen-step statement absorb history and its
+  challenge bytes stay unchanged, and the known-answer vectors of the
+  statement derivation stay valid
+
+This release has no compatibility path.
+
 ### [Normative References](#normative-references)
 
 The `varuint` and `varbytes` framings of this document are the
@@ -168,7 +194,7 @@ set, the update events, and the entry semantics the record fields bind to.
 
 The [Multi-Transcript Specification][MULTI-TRANSCRIPT] defines the program
 container: its sigils, its instruction table, its caps, its digest rules,
-the generic data ids, and the two-stage run handoff.
+the generic data ids, the public-input block, and the two-stage run handoff.
 
 ### [Terms and Definitions](#terms-and-definitions)
 
@@ -270,27 +296,35 @@ default mode, 1 for the SHAKE256 `fips` mode.
 **Multisponge**
 : The absorb-challenge sponge object of the member crate `multi-sponge`.
 
-**Checkpoint**
-: The `Multihash` a Multisponge produces when it squeezes its state
-through a requested multihash codec.
-
 **Program container**
 : The instruction encoding of the [Multi-Transcript
 Specification][MULTI-TRANSCRIPT]: a sigil, a role, and a list of
 instructions the executor runs.
 
 **Prover program**
-: The unlock-side program form; a prover run absorbs its absorb steps,
-pushes values the later stage consumes, and seals the run state.
+: The push-only program form. A prover run resolves its `push` data ids
+and records the deposit table the verifier run loads.
 
 **Verifier program**
-: The lock-side program form; a verifier run opens the sealed run state,
-absorbs, squeezes the challenges, and runs the check instructions.
+: The program form that opens the deposit table, absorbs — its absorb
+list starts with the three context values — squeezes the challenges, and
+runs the check instructions.
 
-**Run state**
-: The state one program run carries between stages: the absorbed history,
-the pushed values, and the challenge checkpoint. The sealed run state is
-the only state transfer between runs.
+**Deposit table**
+: The record of the values a prover run deposits through its `push`
+instructions. It is the only state transfer between the prover run and
+the verifier run.
+
+**Public-input block**
+: The table of public-input values a verifier container carries inside
+its program container. The values ride the container digest and resolve
+as `public:<n>` data ids.
+
+**Producer builder**
+: The producing-side operation that traces a verifier program's absorb
+list against a producing context, squeezes the challenge the program's
+`challenge` instruction names, and emits the proof bytes and the prover
+container.
 
 **Data id**
 : The opaque identifier a program instruction names; the executor resolves
@@ -721,21 +755,24 @@ publishes, and it applies per purpose:
 The statement sponge is an absorb-challenge sponge in the
 [Multi-Transcript Specification][MULTI-TRANSCRIPT]'s sense: the
 `Multisponge` object of the member crate `multi-sponge` initializes from
-a domain, absorbs labeled data, squeezes the verifier's challenges, and
-seals and opens run state between stages. This specification binds the
-statement's absorb list and challenge specification; the [Multi-Transcript
-Specification][MULTI-TRANSCRIPT] defines the program container that
-expresses them: its wire form, its instruction table, its caps, its
-digest rules, and the generic data ids.
+a domain, absorbs labeled data, and squeezes the verifier's challenges.
+This specification binds the statement's absorb list and challenge
+specification; the [Multi-Transcript Specification][MULTI-TRANSCRIPT]
+defines the program container that expresses them: its wire form, its
+instruction table, its caps, its digest rules, and the generic data ids.
 
 The two program roles pair with the container roles:
 
 - a **prover program** (sigil `0xd04010`) runs a prover-side flow: it
-  absorbs, pushes run-state values, and seals the run state for
-  handoff;
+  resolves the data ids of its `push` steps and records the deposit
+  table the verifier run loads;
 - a **verifier program** (sigil `0xd04011`) runs a verifier-side flow:
-  it opens the sealed run state, absorbs, squeezes the challenges, and
-  runs the check instructions.
+  it opens the deposit table, absorbs — its absorb list starts with the
+  three context values — squeezes the challenges, and runs the check
+  instructions.
+
+The [Multi-Transcript Specification][MULTI-TRANSCRIPT] defines the
+`push`, `absorb`, and `open` instructions the two flows use.
 
 **The statement sponge**
 
@@ -789,7 +826,10 @@ absorb history before it checks the payload.
 The `sponge-mode` attribute MUST equal the active sponge mode of the
 verifying implementation; the check runs before any challenge
 derivation (`SpongeModeMismatch` otherwise). A proof made in one
-mode verifies only in that mode.
+mode verifies only in that mode. The producer side traces under the
+same sponge mode the verifier program's context prefix carries — its
+third context value. A proof traced in one mode and presented over a
+program that declares another mode rejects fail-closed.
 
 **The canonical default program**
 
@@ -804,32 +844,34 @@ and `statement` steps. The mode step's data id is the octet label
 `b"sponge-mode"`, and the challenge step squeezes the `sign-message`
 challenge. The XEdDSA suite adds its `montgomery-public-key` and
 `edwards-public-key` absorb steps after the base fourteen by suite rule,
-before the challenge squeeze.
+before the challenge squeeze. The canonical default program carries no
+public-input block, and its first three steps absorb the context
+values, so it meets the context-prefix rule through its built-in steps.
 
-Derivation is the only source of a prover program: deriving a prover
-program over a verifier multiproof copies the absorb list and the
-challenge specification unchanged. The executor diffs no absorb list
-against a policy list: the program is the order, and the checkpoint
-pairing of the two-stage handoff pins the sequence — a verifier run
-whose re-derived absorb history does not pair with the sealed run state
-it opened rejects, and a prover-chosen absorb sequence rejects with it.
+The producer builder is the mint of the proof bytes. It takes the
+verifier container, the push-only prover program, the producing
+context, and the keys. It executes the verifier program's absorb list
+in order against the producing context, and it reads the challenge
+specification from the program's `challenge` instruction. Both sides
+trace one program, so the producer and verifier absorb histories are
+byte-identical by construction. No absorb-list diff runs anywhere, and
+a prover-chosen absorb sequence never enters — the prover program
+carries no absorb steps.
 
 **The two-stage run handoff**
 
 The prover and verifier programs of one proof run as a two-stage run.
-The prover run absorbs its absorb steps, pushes values the later stage
-consumes ([the `push` instruction of the Multi-Transcript
-Specification][MULTI-TRANSCRIPT]), and seals its run state under a seal
-id. The verifier run opens the sealed run state under the same seal id
-before its own absorb steps. The sealed run state carries the challenge
-checkpoint and the pushed values; it is the only state transfer between
-the runs. An open against a sealed run state that no prover run sealed
-under the named seal id fails closed.
+The prover run resolves the data ids of its `push` steps ([the `push`
+instruction of the Multi-Transcript Specification][MULTI-TRANSCRIPT])
+and records the deposit table — the only state transfer between the
+runs. The verifier run that carries `open` loads the deposit table as
+its first instruction, and an open against a missing or malformed
+deposit table fails closed.
 
-The run states bind to one proof instance: one absorb history derives
-one checkpoint, so the opened checkpoint pairs only with the verifier
-run's re-derived absorb history, and the challenges both sides squeeze
-derive from that one history — the same sequence proves and verifies.
+The verifier run re-traces its program's absorb list itself and
+squeezes the challenges from its own re-traced history. One program
+trace yields one absorb history, and the challenges derive from it —
+the same sequence proves and verifies.
 
 **The freshness derivation**
 
@@ -1311,11 +1353,24 @@ the scheme-suite registry classifies `one-time`
 ([The Scheme-Suite Registry](#the-scheme-suite-registry)), so the
 evidence the slot verifies consumes a one-time state position.
 
+The zoo checks are verifier-side. The retained `check-signature` keeps
+its state-path anchored semantics. `check-combined-signature` verifies
+the combined multisig whose embedded message is the executing
+container's own canonical verifier-container bytes — a combined
+multisig is admissible only as a container-internal identity commit.
+`check-detached-signature` verifies the detached multisig over the
+run's own re-derived squeeze, and evidence payloads stay detached. The
+`and` instruction composes the canonical ending — the genesis order
+checks leaf 0, the VLAD's combined identity commit, first and leaf 1,
+the detached genesis authorization, second. The one-time guard records
+each consumed leaf, and the site persists the guard state. The run's
+consumed check count is the count of its successful consumed checks.
+
 **The log runtime**
 
 The provenance log runs its unlock flow before its lock flow: the
-explicit unlock container of an entry prepares the run state, and the
-lock containers execute against it. The first successful lock wins and
+explicit unlock container of an entry records the deposit table, and
+the lock containers execute against it. The first successful lock wins and
 merges the one-time report, as the Provenance Logs Specification
 defines. The two-stage run handoff of [The Program
 Container](#the-program-container) is the state mechanism of that flow.
@@ -1336,12 +1391,11 @@ The implementation is a Cargo workspace of four member crates:
 - `multi-proof` — the root crate: the container, the attribute table,
   the role-family-purpose enumeration, the scheme-suite registry, the
   codec allowlists, the views, the statement builder, the program
-  executor and derivation, the uniform pipeline, the update record, the
-  link-typed position record, and the program policy — the framing and
-  the policy machinery.
-- `multi-sponge` — the `Multisponge` object, the sponge modes
-  (`SpongeMode`), the checkpoints, and the seal/open run-state handoff —
-  no framing, no policy.
+  executor and the producer builder, the uniform pipeline, the update
+  record, the link-typed position record, and the program policy — the
+  framing and the policy machinery.
+- `multi-sponge` — the `Multisponge` object and the sponge modes
+  (`SpongeMode`) — no framing, no policy.
 - `multi-transcript` — the program container: the `Program` and
   `Instruction` wire types, the sigils, the caps, the canonical decode,
   the digest rules, and the program descriptors — no domain strings, no
@@ -1781,11 +1835,13 @@ reviewable through the pinned digest, while the log data stays the thing
 being verified.
 
 The two-stage run closes the loop over the statement protocol. The
-prover container of the pair receives the evidence and the update
-record from the executor, produces the sealed run state, and returns
-it; the verifier container of the pair opens that state, re-traces the
-same labeled steps, and runs the binding checks and the signature
-verdict over its own re-derived challenge. The executor supplied the
+producer builder traces the verifier program's absorb list against the
+evidence and the update record, squeezes the challenge, and emits the
+proof bytes and the prover container. The prover run records the
+deposit table. The verifier container's run opens the deposit table,
+re-traces the same labeled
+steps, and runs the binding checks and the signature verdict over its
+own re-derived challenge. The executor supplied the
 update record from its pending entry, so the run cannot substitute or
 omit the values the checks bind against; the key a proof speaks for is
 the key of the entry the run verifies. A proof of possession of a key

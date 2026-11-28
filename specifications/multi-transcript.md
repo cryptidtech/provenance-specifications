@@ -1,5 +1,5 @@
 # Multi-Transcript Specification
-**Version: 0.1.0** \
+**Version: 0.2.0** \
 **Status: Draft** \
 © 2026 Cryptid Technologies, Inc.
 
@@ -18,15 +18,16 @@ This specification is subject to the [Community Specification License 1.0][3]
 3. [Specification](#specification)
     1. [Normative Framing](#normative-framing)
     2. [The Program Container](#the-program-container)
-    3. [The Instruction Table](#the-instruction-table)
-    4. [Role Restrictions](#role-restrictions)
-    5. [Caps](#caps)
-    6. [Generic Data Ids](#generic-data-ids)
-    7. [The Canonical Default Program](#the-canonical-default-program)
-    8. [The Two-Stage Run Handoff](#the-two-stage-run-handoff)
-    9. [Derivation](#derivation)
-    10. [Security Rules](#security-rules)
-    11. [Protocol Context](#protocol-context)
+    3. [The Public-Input Block](#the-public-input-block)
+    4. [The Instruction Table](#the-instruction-table)
+    5. [Role Restrictions](#role-restrictions)
+    6. [Caps](#caps)
+    7. [Generic Data Ids](#generic-data-ids)
+    8. [The Canonical Default Program](#the-canonical-default-program)
+    9. [The Two-Stage Run Handoff](#the-two-stage-run-handoff)
+    10. [The Producer Builder](#the-producer-builder)
+    11. [Security Rules](#security-rules)
+    12. [Protocol Context](#protocol-context)
 4. [Annex](#annex)
     1. [The Multicodec Table Rows](#the-multicodec-table-rows)
 
@@ -65,12 +66,12 @@ The Multi-Proof verifier executes a program. The program is the container of
 this specification: a sigil, a role, and a list of instructions that encodes
 one run of the verification. The verifier form drives the verification
 pipeline of the [Multi-Proof Specification][MULTIPROOF] over the evidence it
-verifies, and the paired prover form produces the sealed run state the
+verifies, and the paired prover form records the deposit table the
 verifier run opens. The container carries no host assumption: its
 instructions name every value through opaque data ids, and the program never
 names a host structure.
 
-The [Multi-Proof Specification][MULTIPROOF] (0.4.0) normatively references
+The [Multi-Proof Specification][MULTIPROOF] (0.5.0) normatively references
 this document for the program container instead of carrying the program text
 inline. This document supersedes the transcript absorb-list prose of that
 specification.
@@ -78,38 +79,43 @@ specification.
 ### [Current Status](#current-status)
 
 This draft defines the program container of the Multi-Proof verifier: the
-two program forms and their sigils, the eleven defined instructions, the
+two program forms and their sigils, the sixteen defined instructions, the
 role restrictions, the caps, the generic data ids, the canonical default
-program, the two-stage run handoff, derivation, the security rules, and
-the protocol context. This is the first version of this specification.
+program, the two-stage run handoff, the producer builder, the security
+rules, and the protocol context. Version 0.2.0 amends this specification:
+the prover programs become push-only and tag 2 is removed, the handoff
+carries the deposit table, the verifier programs gain the public-input
+block and the six zoo instructions, and the derive operation leaves the
+design while the producer builder replaces it. This release has no
+compatibility path.
 
 The two forms are the prover program `0xd04010` and the verifier program
 `0xd04011`, each one sigil, one role, and one instruction list. The
-instruction table carries eleven instructions, and the tag values 0
-through 9 are fixed by this version. The prover form carries `absorb`,
-`seal`, and `push`; the verifier form carries `absorb`, `challenge`,
-`open`, and the checks. The caps bound the container and its run: at most
-256 instructions, 256-octet data ids, 128-octet labels, 1024-octet
-challenge squeezes, and a 1 MiB value cap, every cap rejecting its
-container before execution.
+instruction table carries sixteen instructions, and the tag values 0, 1,
+and 3 through 16 are fixed by this version. The prover form carries
+`push` only, and the verifier form carries `open`, `absorb`, `challenge`,
+the checks, and the six zoo instructions. The caps bound the container
+and its run: at most 256 instructions, 256-octet data ids, 128-octet
+labels, 1024-octet challenge squeezes, and a 1 MiB value cap, every cap
+rejecting its container before execution.
 
 The data ids resolve from the run context: the multiproof attributes, the
 position fields, key-value paths such as `/entry/`, caller-supplied byte
-material, and the values a prover run deposited earlier. The canonical
-default program is the fourteen labeled absorb steps of the statement
-derivation in exactly their order, and the XEdDSA suite rule adds
+material, the values of a verifier container's public-input block, and
+the values a prover run deposited earlier. The canonical default program
+is the fourteen labeled absorb steps of the statement derivation in
+exactly their order, and the XEdDSA suite rule adds
 `montgomery-public-key` and `edwards-public-key` after the base fourteen
-and before the challenge squeeze. The handoff carries the challenge
-checkpoint plus the pushed values. Derivation is the only source of a
-prover program, and the checkpoint pairing of the two-stage handoff
-pins the absorb sequence a run squeezes its challenges over. Verifier
-programs originate
-only in signed policy data and never in a proofs map, unknown and removed
-tags fail closed, `check-signature` accepts only the challenge the run
-recorded, and the digest rules pin the program bytes a policy descriptor
-carries. The protocol context states protocol version 2, the sponge mode
-label `b"sponge-mode"`, and the freshness domain
-`b"wacc-pop-freshness-v3"`.
+and before the challenge squeeze. The handoff carries the deposit table
+only, and the verifier run re-traces its absorb list itself. The producer
+builder traces the verifier program's absorb list against the producing
+context and squeezes the challenge the program's `challenge` instruction
+names. Verifier programs originate only in signed policy data and never
+in a proofs map, unknown and removed tags fail closed, `check-signature`
+accepts only the challenge the run recorded, and the digest rules pin the
+program bytes a policy descriptor carries. The protocol context states
+protocol version 2, the sponge mode label `b"sponge-mode"`, and the
+freshness domain `b"wacc-pop-freshness-v3"`.
 
 ### [Normative References](#normative-references)
 
@@ -152,20 +158,25 @@ paths and the `/entry/` conventions the generic data id resolution names.
 : The opaque identifier an `absorb` or `push` instruction carries; the
   executor resolves it from the run context.
 
-**Seal id**
-: The opaque identifier the seal/open handoff addresses a sealed run state
-  by.
+**Deposit table**
+: The record of the values a prover run deposits through its `push`
+  instructions. The deposit table is the only state transfer between the
+  prover run and the verifier run.
 
-**Sealed run state**
-: The handoff form of a prover run state: the challenge checkpoint plus
-  the pushed values, carrying nothing more.
+**Public-input block**
+: The optional trailing table of a verifier container that carries the
+  program's public-input values. Each value is one varbytes the block
+  frames.
 
-**Derive**
-: The operation that produces the paired prover program from the verifier
-  program of signed policy data; the only source of a prover program.
+**Producer builder**
+: The producing-side operation that traces a verifier program's absorb
+  list against a producing context, squeezes the challenge the program's
+  `challenge` instruction names, and emits the proof bytes and the prover
+  container.
 
 **Policy descriptor**
 : The signed policy object that carries program bytes and their digest.
+
 ## [Specification](#specification)
 
 ### [Normative Framing](#normative-framing)
@@ -173,10 +184,10 @@ paths and the `/entry/` conventions the generic data id resolution names.
 The program container is the instruction encoding the Multi-Proof verifier
 executes. A verification of the [Multi-Proof Specification][MULTIPROOF]
 runs two programs of this specification over one evidence container: the
-prover program produces the sealed run state, and the verifier program
-drives the verification pipeline over it.
+prover program records the deposit table, and the verifier program drives
+the verification pipeline over the same evidence.
 
-The [Multi-Proof Specification][MULTIPROOF] (0.4.0) normatively references
+The [Multi-Proof Specification][MULTIPROOF] (0.5.0) normatively references
 this document for the program container instead of carrying the program
 text inline. The labels, the order, and the challenge specification of the
 statement derivation are normative here, and the values and framings the
@@ -195,7 +206,9 @@ A program container encodes as the following construction:
 
 ```
 <program> ::= <sigil> <varuint role> <varuint instruction count>
-              N(<instruction>)
+              N(<instruction>) [<public-input block>]
+
+<public-input block> ::= <varuint count> N(<varbytes>)
 
 <instruction> ::= <tag> <varbytes args>
 
@@ -226,6 +239,15 @@ blob. The encoding is canonical: every varuint of the container is
 minimal-length, and two encodings of one program are equal only when they
 are byte-for-byte equal.
 
+After the last instruction the count names, the input may carry one
+public-input block. A verifier program MAY carry one public-input block,
+and a prover program MUST NOT carry one: any octets after the last
+instruction MUST parse as the public-input block
+([The Public-Input Block](#the-public-input-block)), and a prover
+container with trailing octets rejects at decode. The block rides the
+container bytes, and so it rides the digest the policy descriptor pins
+([Security Rules](#security-rules)).
+
 A canonical decoder MUST enforce all of the following and MUST reject any
 input that violates one of them:
 
@@ -239,22 +261,58 @@ input that violates one of them:
   Table](#the-instruction-table), and its argument framing is the framing
   that table states;
 - the caps of [Caps](#caps) hold;
-- no octet follows the last instruction the count names: trailing octets
-  reject.
+- any octet after the last instruction the count names is a public-input
+  block octet of a verifier program: a verifier program carries at most
+  one well-formed public-input block, a prover program carries none, and
+  trailing octets that do not parse as a public-input block reject.
+
+### [The Public-Input Block](#the-public-input-block)
+
+A verifier program MAY carry one public-input block after its last
+instruction ([The Program Container](#the-program-container)). The block
+carries at most 256 public-input values, and each value is one varbytes.
+The values are addressable as data ids of the form `public:<n>`, where
+`n` is the value's zero-based position in the block, and the id octets
+are the UTF-8 text of the form `public:<n>`. A data id of that form that
+names `n` at or above the block's count rejects at decode, and a data id
+of that form that a container with no block references rejects at decode.
+
+A prover program carries no public-input block and no `public:<n>` id: a
+prover container that carries a block rejects at decode.
+
+Every verifier program's absorb list starts with the three context
+values: the protocol label, the protocol version, and the sponge mode. A
+verifier program that carries a public-input block names them first, as
+`public:<0>` then `public:<1>` then `public:<2>` in that order. The
+block's value 0 is the protocol label octets, value 1 is the
+protocol-version octets (the varuint encoding the [Protocol
+Context](#protocol-context) defines), and value 2 is the sponge-mode
+octets (the active sponge mode id's varuint encoding).
+
+A verifier program that carries no public-input block carries the
+canonical statement history of the [Multi-Proof
+Specification][MULTIPROOF]: its absorb list is the canonical default
+program's list ([The Canonical Default
+Program](#the-canonical-default-program)) with the suite steps a suite
+rule adds.
+
+The prefix rule fails closed at decode: a verifier program whose absorb
+list starts otherwise rejects at decode. This is the non-prefix
+rejection.
 
 ### [The Instruction Table](#the-instruction-table)
 
-The instructions are the steps of a run. The tag is a varuint, and every
-defined tag of this version encodes in one octet. This version fixes the
-tag values 0 through 9 and defines tag 10; unknown tags reject at decode
-([Security Rules](#security-rules)). The defined instructions are:
+The instructions are the steps of a run. The tag is a varuint. This
+version defines the tags 0, 1, and 3 through 16, and it encodes every
+defined tag in one octet. Tag 2 is removed. Unknown, reserved, and
+removed tags reject at decode ([Security Rules](#security-rules)). The
+defined instructions are:
 
 | Tag | Instruction | Argument fields | Side |
 |----:|-------------|-----------------|------|
-| 0 | `absorb` | one data id (varbytes) | both |
+| 0 | `absorb` | one data id (varbytes) | verifier |
 | 1 | `challenge` | label (varbytes), out-length (varuint) | verifier |
-| 2 | `seal` | none | prover |
-| 3 | `open` | one seal id (varbytes) | verifier |
+| 3 | `open` | none | verifier |
 | 4 | `check-freshness` | none | verifier |
 | 5 | `check-path` | none | verifier |
 | 6 | `check-key` | none | verifier |
@@ -262,10 +320,16 @@ tag values 0 through 9 and defines tag 10; unknown tags reject at decode
 | 8 | `check-evidence` | one slot id (varbytes) | verifier |
 | 9 | `verify-family` | family id (varuint), material ids (varbytes) | verifier |
 | 10 | `push` | one data id (varbytes) | prover |
+| 11 | `and` | two step references (varuint, varuint) | verifier |
+| 12 | `push-data` | one path (varbytes) | verifier |
+| 13 | `push-proof` | one path (varbytes), expected type (varbytes) | verifier |
+| 14 | `push-vlad-signature` | none | verifier |
+| 15 | `check-combined-signature` | one key id (varbytes) | verifier |
+| 16 | `check-detached-signature` | one key id (varbytes) | verifier |
 
 **`absorb` (0)**
-: The argument field is one data id, varbytes-framed. The run absorbs the
-  value the executor resolves for that id
+: The argument field is one data id, varbytes-framed. The verifier run
+  absorbs the value the executor resolves for that id
   ([Generic Data Ids](#generic-data-ids)) under that id as its label, and
   the resolved value is subject to the value cap of [Caps](#caps).
 
@@ -274,18 +338,13 @@ tag values 0 through 9 and defines tag 10; unknown tags reject at decode
   varuint. The run re-absorbs the label framing, squeezes `out-length`
   octets of challenge, and records the squeeze under the label.
 
-**`seal` (2)**
-: The instruction carries no argument fields. The prover run seals its
-  run state for handoff: the sealed run state carries the challenge
-  checkpoint and the pushed values, and it absorbs nothing more. The
-  sealed run state lives under the seal id the run context names.
-
 **`open` (3)**
-: The argument field is one seal id, varbytes-framed. The verifier run
-  opens the sealed run state carried under that id into its run state. An
-  open against a sealed run state that no prover run sealed under the
-  named seal id fails closed ([The Two-Stage Run
-  Handoff](#the-two-stage-run-handoff)).
+: The instruction carries no argument fields. The verifier run opens the
+  deposit table its paired prover run deposited ([The Two-Stage Run
+  Handoff](#the-two-stage-run-handoff)). An open that finds no deposit
+  table, or a malformed one, fails closed. A verifier program that
+  carries `open` carries it as its first instruction, and no other
+  instruction may precede it: the verifier absorbs start after the open.
 
 **`check-freshness` (4)**
 : The instruction carries no argument fields. The run checks the
@@ -316,8 +375,7 @@ tag values 0 through 9 and defines tag 10; unknown tags reject at decode
   pipeline, a declared slot with no evidence is a failed check and
   consumes one from the run's check count, and an undeclared slot fails
   closed without consuming a check. The check pairs its verdict with the
-  recorded challenge of the pairing
-  ([Multi-Proof Specification][MULTIPROOF]).
+  challenge the run recorded ([Security Rules](#security-rules)).
 
 **`verify-family` (9)**
 : The argument fields are the family id, varuint, and the material ids,
@@ -327,34 +385,93 @@ tag values 0 through 9 and defines tag 10; unknown tags reject at decode
   [Multi-Proof Specification][MULTIPROOF]'s.
 
 **`push` (10)**
-: The argument field is one data id, varbytes-framed. The run deposits a
-  resolved or container-carried value into the run state a later stage
-  consumes: the executor resolves the data id as for `absorb`, and the
-  deposited value is the value the resolution yields or a value the
-  evidence container carries. The value is subject to the value cap of
-  [Caps](#caps), and the pushed values leave the run state only through
-  the seal ([The Two-Stage Run Handoff](#the-two-stage-run-handoff)).
+: The argument field is one data id, varbytes-framed. The prover run
+  deposits a resolved or container-carried value into the deposit table a
+  later stage consumes: the executor resolves the data id as for
+  `absorb`, and the deposited value is the value the resolution yields or
+  a value the evidence container carries. The value is subject to the
+  value cap of [Caps](#caps), and the deposited value leaves the run only
+  through the deposit table ([The Two-Stage Run
+  Handoff](#the-two-stage-run-handoff)). The pushed values carry
+  to-be-verified data only ([Security Rules](#security-rules)).
+
+**`and` (11)**
+: The argument fields are two step references, varuint each. Each
+  reference is the zero-based instruction position of a check instruction
+  (`check-freshness`, `check-path`, `check-key`, `check-signature`,
+  `check-evidence`, `check-combined-signature`, or
+  `check-detached-signature`) that precedes the `and` step in the same
+  program. The `and` instruction succeeds only when both referenced
+  checks succeeded in this run. It is the verdict connective of the zoo
+  checks: a verifier program that carries `check-combined-signature` or
+  `check-detached-signature` ends with an `and` verdict whose operands
+  are the checks the verdict composes. The run's consumed check count is
+  the count of its successful consumed checks.
+
+**`push-data` (12)**
+: The argument field is one path, varbytes-framed. The run pushes the
+  value bound to that key-value path of the run context into the run's
+  data ([Generic Data Ids](#generic-data-ids)). The value is subject to
+  the value cap of [Caps](#caps), and the pushed values carry
+  to-be-verified data only ([Security Rules](#security-rules)).
+
+**`push-proof` (13)**
+: The argument fields are one path, varbytes-framed, and one expected
+  type, varbytes-framed. The run resolves the path to a proof payload,
+  binds the payload to the expected type it names, and pushes it. A
+  payload that does not carry the expected type fails the instruction
+  fail-closed, and the pushed values carry to-be-verified data only
+  ([Security Rules](#security-rules)).
+
+**`push-vlad-signature` (14)**
+: The instruction carries no argument fields. The run pushes the VLAD's
+  own signature: the combined signature that commits the executing
+  container's identity. The pushed values carry to-be-verified data only
+  ([Security Rules](#security-rules)).
+
+**`check-combined-signature` (15)**
+: The argument field is one key id, varbytes-framed. The key id MUST be a
+  public-input id of the form `public:<n>` ([The Public-Input
+  Block](#the-public-input-block)), and a key id that names a prover
+  deposit, a path, or any other source rejects. The check verifies the
+  pushed combined signature (the one `push-vlad-signature` pushes): its
+  embedded message MUST be non-empty and MUST equal the executing
+  container's canonical verifier-container bytes byte for byte, and the
+  comparison fails closed. The signature verifies under the key the key
+  id resolves to, and that key comes from the public-input block — never
+  from the deposits.
+
+**`check-detached-signature` (16)**
+: The argument field is one key id, varbytes-framed, with the same
+  public-input rule as `check-combined-signature`. The check verifies the
+  pushed detached signature: its embedded message MUST be empty, and an
+  embedded message rejects. The expected message is the run's own
+  re-derived squeeze, the challenge squeeze the run's program recorded
+  before the check ([The Two-Stage Run
+  Handoff](#the-two-stage-run-handoff)). A verifier program that carries
+  `check-detached-signature` carries a `challenge` instruction before it,
+  and a run with no recorded squeeze fails the check.
 
 ### [Role Restrictions](#role-restrictions)
 
-The two forms restrict the instruction set each carries. A program form
-carries only the instructions of its side:
+The two forms restrict the instruction set each carries. The prover form
+carries `push` only. The verifier form carries `open`, `absorb`,
+`challenge`, `check-freshness`, `check-path`, `check-key`,
+`check-signature`, `check-evidence`, `verify-family`, `and`, `push-data`,
+`push-proof`, `push-vlad-signature`, `check-combined-signature`, and
+`check-detached-signature`.
 
-| Program form | Instructions |
-|--------------|--------------|
-| prover | `absorb`, `seal`, `push` |
-| verifier | `absorb`, `challenge`, `open`, `check-freshness`, `check-path`, `check-key`, `check-signature`, `check-evidence`, `verify-family` |
+A prover program MUST NOT carry any other instruction, and a verifier
+program MUST NOT carry `push`. An instruction outside its side's set
+rejects at decode, before any instruction of the container executes. A
+prover container with any instruction other than `push` rejects at
+decode.
 
-A prover program MUST NOT carry `open`, `challenge`, `check-freshness`,
-`check-path`, `check-key`, `check-signature`, `check-evidence`, or
-`verify-family`. A verifier program MUST NOT carry `seal` or `push`. An
-instruction outside its side's set rejects at decode, before any
-instruction of the container executes.
-
-`absorb` is the one instruction both forms carry: the prover run absorbs
-the statement derivation, and the verifier run re-traces it. The prover
-side produces a sealed run state and never squeezes or checks, and the
-verifier side consumes a sealed run state and never produces one.
+`absorb` is verifier-only. The prover form never absorbs: the producer
+builder traces the verifier program's absorb list instead ([The Producer
+Builder](#the-producer-builder)). The prover run records the deposit
+table and never squeezes or checks, and the verifier run consumes the
+deposit table, re-traces the absorb list itself, and never produces one.
 
 ### [Caps](#caps)
 
@@ -367,9 +484,14 @@ The caps bound a program container and its run:
 - a value an instruction absorbs or pushes is at most 1 MiB.
 
 The data-id cap applies to the data ids of `absorb` and `push`, and the
-seal id of `open`, the slot id of `check-evidence`, and the key id of
-`check-signature` cap the same way. The label cap applies to the label of
-`challenge` and to the label of `check-signature`.
+slot id of `check-evidence` caps the same way. The path fields of
+`push-data` and `push-proof` and the key ids of `check-signature`,
+`check-combined-signature`, and `check-detached-signature` cap at 256
+octets as data ids. The label cap applies to the label of `challenge` and
+to the label of `check-signature`, and the expected-type field of
+`push-proof` caps at 128 octets as a label. A public-input block carries
+at most 256 values, and each value is subject to the 1 MiB value cap the
+same way an absorbed or pushed value is.
 
 Every cap rejects its container before execution: the caps that are
 properties of the decoded bytes — the instruction count, the id lengths,
@@ -401,6 +523,9 @@ The executor resolves a data id from the run context. The sources are:
   paths of the [Provenance Logs Specification][PROVENANCE-LOGS];
 - the caller-supplied byte material — byte material such as content
   hashes that the run's caller supplies;
+- the public-input block — the values the container's public-input table
+  carries, addressed as `public:<n>` ([The Public-Input
+  Block](#the-public-input-block));
 - the values a prover run deposited earlier — the pushed values that
   arrived through the `open` of the handoff.
 
@@ -411,10 +536,13 @@ fail-closed.
 
 The canonical default program is the verifier program of the statement
 derivation: the absorb list of fourteen labeled steps below and the
-default challenge step after it. The prover counterpart derives from
-it: that form absorbs the same list and seals with the challenge
-squeeze the copied specification names ([The Two-Stage Run
-Handoff](#the-two-stage-run-handoff)).
+default challenge step after it. The producer builder traces the same
+absorb list against the producing context and squeezes the same
+challenge, and the paired prover program is push-only ([The Producer
+Builder](#the-producer-builder)). The canonical default program carries
+no public-input block, and its first three steps absorb the context
+values, so it meets the prefix rule through its built-in steps ([The
+Public-Input Block](#the-public-input-block)).
 
 The canonical absorb list carries fourteen `absorb` instructions, one per
 labeled step of the statement derivation, in exactly the following order:
@@ -469,56 +597,49 @@ suite rule are the two suite rules this version defines.
 
 ### [The Two-Stage Run Handoff](#the-two-stage-run-handoff)
 
-One verification over one evidence runs in two stages: one prover run
-followed by one verifier run over the same evidence, the same update
-record, and one program pair.
+One verification runs two stages: one prover run followed by one
+verifier run over the same evidence, the same update record, and one
+program pair.
 
-- The prover run executes the prover program. It absorbs the absorb list
-  of the program, the `push` instructions deposit their values into the
-  run state, and its `seal` seals the run state for handoff.
-- The verifier run executes the verifier program. Its `open` opens the
-  sealed run state carried under the seal id, its absorb steps re-trace
-  the same absorb list, its `challenge` instructions squeeze the
-  challenges from the re-traced state, and its checks run in program
-  order.
+- The prover run executes the prover program. It resolves its `push`
+  data ids and records the deposit table. The deposit table is the only
+  state transfer between the runs.
+- The verifier run executes the verifier program. A verifier run that
+  carries `open` opens the deposit table as its first instruction. A
+  verifier program with no `open` opens nothing and consumes no
+  deposits. The verifier run re-traces its program's absorb list itself,
+  squeezes its challenges from its own re-traced history, and runs its
+  checks in program order.
 
-The sealed run state is the whole handoff: it carries the challenge
-checkpoint — the digest of the absorb history the challenges derive from
-— plus the pushed values. The handoff is the only state transfer between
-the two runs, the sealed run state absorbs nothing more, and the opened
-pushed values are what the checks and the family verification consume.
-The challenges the verifier run squeezes derive from its own re-traced
-absorb history, and `check-signature` accepts only a challenge the run
-recorded ([Security Rules](#security-rules)). A verifier open against a
-sealed run state that no prover run sealed under the named seal id fails
-closed.
+Only the deposit table transfers between the two runs. An open against a
+missing deposit table fails closed. The challenges the verifier run
+squeezes derive from its own re-traced absorb history, and
+`check-signature` accepts only a challenge the run recorded ([Security
+Rules](#security-rules)).
 
-### [Derivation](#derivation)
+### [The Producer Builder](#the-producer-builder)
 
-The only source of a prover program is derive over a verifier multiproof:
-the derive operation reads the verifier program of the multiproof's
-signed policy and produces the paired prover program. No other source
-mints a prover program.
+The producing side mints its proof bytes through the producer builder,
+and the derive operation is removed. The builder takes the verifier
+container, then the push-only prover program, then the producing
+context, then the keys. Its build returns a result and rejects missing
+inputs and wrong types: a wrong-role container, a non-`push` instruction
+in the prover program, an unresolvable id, a missing `challenge`
+instruction, and a sponge-mode mismatch.
 
-Derivation copies the absorb list and the challenge specification
-unchanged: the derived prover program carries the same absorb steps under
-the same labels in the same order as its policy verifier program, and it
-carries no `challenge` instruction ([Role
-Restrictions](#role-restrictions)). The challenge specification — the
-label and the out-length of the verifier program's `challenge`
-instruction — is the specification the prover side squeezes its one
-challenge under at its seal: a verifier program with more than one
-`challenge` instruction derives the last one's specification, because a
-run records the namespace's last squeeze.
+The builder executes the verifier program's absorb list in order against
+the producing context and reads the challenge specification — the label
+and the out-length — from the verifier program's `challenge`
+instruction. The builder traces the same verifier program the verifier
+run executes, so the producer and verifier absorb histories are
+byte-identical by construction, no absorb list diff runs anywhere, and a
+prover-chosen absorb sequence never enters: the prover program carries
+no absorb steps.
 
-The executor diffs no absorb list: the program is the order, and the
-checkpoint pairing of the two-stage handoff pins the sequence. The
-verifier run's re-derived absorb history MUST pair with the sealed run
-state its `open` opened — one absorb history derives one checkpoint —
-and a verifier run whose history does not pair rejects fail-closed. A
-prover-chosen absorb sequence rejects with the pairing: the paired
-squeeze binds, and the `check-signature` rule of [Security
-Rules](#security-rules) accepts only the challenge this run recorded.
+The builder traces under the sponge mode the verifier program's context
+prefix carries, the prefix's third context value ([The Public-Input
+Block](#the-public-input-block)), and a builder that traces in another
+mode rejects.
 
 ### [Security Rules](#security-rules)
 
@@ -540,6 +661,19 @@ the instruction names MUST name a challenge a `challenge` instruction of
 the same run squeezed, and the recorded bytes are the only bytes the
 signature check verifies. A label with no recorded challenge rejects, and
 a challenge another run recorded is not this run's recorded challenge.
+
+The zoo checks of [The Instruction Table](#the-instruction-table) carry
+three rules. A key operand of `check-combined-signature` or
+`check-detached-signature` MUST resolve from a public-input id of the
+`public:<n>` form, and a key id that names a prover deposit rejects. The
+pushed values — the values the `push`, `push-data`, `push-proof`, and
+`push-vlad-signature` instructions introduce — carry to-be-verified data
+only. Verification keys, expected messages, and success-defining values
+come from the public-input block and the re-traced absorb history, and a
+program that takes them from the deposits rejects fail-closed. A combined
+multisig signature is admissible only as a container-internal identity
+commit, the identity commit the executing container's own bytes bind, and
+evidence payloads stay detached.
 
 The digest rules produce the program digest a policy descriptor pins: the
 digest is blake3 by default and SHA2-256 under the `fips` configuration,

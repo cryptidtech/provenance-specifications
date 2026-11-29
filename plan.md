@@ -5,7 +5,7 @@
 | 1 | Update the program-container and statement-model specifications | Complete | Passed | |
 | 2 | Update the genesis-construction specifications | Complete | Passed | |
 | 3 | Extend the program-container wire with the public-input block and new instruction set | Complete | Passed | Wire verified against multi-transcript.md 0.2.0; independent review passed. Unknown zoo tag uses `UnknownInstruction`; deposit mismatch is the Phase 4 host surface. The multi-proof host compile break is the known intermediate state and Phase 4 owns it. |
-| 4 | Rework the two-stage executor to the deposit-table handoff | Not Started | Not Run | |
+| 4 | Rework the two-stage executor to the deposit-table handoff | Complete | Passed | Test modules rewritten (host 12 + 5 mpcith engine, policy/allowlist/key-publication fixtures, mpcith/transcript surfaces). `policy_run_challenge` seeds the empty table and prepends `Open`. Verify: test default+fips, fmt, clippy all-features `-D warnings`, residue grep, examples+bench; independent review PASS. Review observations (engine string asserts; policy programs cannot carry blocks; no-Open verifier containers decode but never execute) deferred to Phase 7 review. |
 | 5 | Add the prover-bytes builder API | Not Started | Not Run | |
 | 6 | Add the two-leaf VLAD ceremony and clean multi-vlad | Not Started | Not Run | |
 | 7 | Rework the provenance-log unlock/lock execution and add the canonical genesis program | Not Started | Not Run | |

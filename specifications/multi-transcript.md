@@ -1,5 +1,5 @@
 # Multi-Transcript Specification
-**Version: 0.2.0** \
+**Version: 0.3.0** \
 **Status: Draft** \
 © 2026 Cryptid Technologies, Inc.
 
@@ -86,15 +86,19 @@ rules, and the protocol context. Version 0.2.0 amends this specification:
 the prover programs become push-only and tag 2 is removed, the handoff
 carries the deposit table, the verifier programs gain the public-input
 block and the six zoo instructions, and the derive operation leaves the
-design while the producer builder replaces it. This release has no
+design while the producer builder replaces it. Version 0.3.0 amends this
+specification again: the `or` verdict connective enters at tag 17, the
+retired `check-evidence` instruction and its declared-slot semantics
+leave the design with tag 8 failing closed at decode, and the checks run
+one after another under the explicit-step model. This release has no
 compatibility path.
 
 The two forms are the prover program `0xd04010` and the verifier program
 `0xd04011`, each one sigil, one role, and one instruction list. The
-instruction table carries sixteen instructions, and the tag values 0, 1,
-and 3 through 16 are fixed by this version. The prover form carries
+instruction table carries seventeen instructions, and the tag values 0,
+1, and 3 through 17 are fixed by this version. The prover form carries
 `push` only, and the verifier form carries `open`, `absorb`, `challenge`,
-the checks, and the six zoo instructions. The caps bound the container
+the checks, the six zoo instructions, and the `or` verdict connective. The caps bound the container
 and its run: at most 256 instructions, 256-octet data ids, 128-octet
 labels, 1024-octet challenge squeezes, and a 1 MiB value cap, every cap
 rejecting its container before execution.
@@ -130,10 +134,9 @@ Annex [The Multicodec Table Rows](#the-multicodec-table-rows) records them.
 
 The [Multi-Proof Specification][MULTIPROOF] defines the evidence container
 the programs run over, the verification pipeline the verifier program
-drives, the proof families the `verify-family` instruction dispatches, the
-multi-check declaration the `check-evidence` instruction serves, and the
-update record, the freshness derivation, and the digest rules the checks
-and the pins bind against.
+drives, the proof families the `verify-family` instruction dispatches, and
+the update record, the freshness derivation, and the digest rules the
+checks and the pins bind against.
 
 The [Provenance Logs Specification][PROVENANCE-LOGS] defines the key-value
 paths and the `/entry/` conventions the generic data id resolution names.
@@ -303,8 +306,8 @@ rejection.
 ### [The Instruction Table](#the-instruction-table)
 
 The instructions are the steps of a run. The tag is a varuint. This
-version defines the tags 0, 1, and 3 through 16, and it encodes every
-defined tag in one octet. Tag 2 is removed. Unknown, reserved, and
+version defines the tags 0, 1, and 3 through 17, and it encodes every
+defined tag in one octet. Tags 2 and 8 are removed. Unknown, reserved, and
 removed tags reject at decode ([Security Rules](#security-rules)). The
 defined instructions are:
 
@@ -317,7 +320,6 @@ defined instructions are:
 | 5 | `check-path` | none | verifier |
 | 6 | `check-key` | none | verifier |
 | 7 | `check-signature` | key id (varbytes), label (varbytes) | verifier |
-| 8 | `check-evidence` | one slot id (varbytes) | verifier |
 | 9 | `verify-family` | family id (varuint), material ids (varbytes) | verifier |
 | 10 | `push` | one data id (varbytes) | prover |
 | 11 | `and` | two step references (varuint, varuint) | verifier |
@@ -326,6 +328,7 @@ defined instructions are:
 | 14 | `push-vlad-signature` | none | verifier |
 | 15 | `check-combined-signature` | one key id (varbytes) | verifier |
 | 16 | `check-detached-signature` | one key id (varbytes) | verifier |
+| 17 | `or` | two step references (varuint, varuint) | verifier |
 
 **`absorb` (0)**
 : The argument field is one data id, varbytes-framed. The verifier run
@@ -363,19 +366,18 @@ defined instructions are:
 
 **`check-signature` (7)**
 : The argument fields are a key id, varbytes-framed, and a label,
-  varbytes-framed. The named challenge — the challenge the run recorded
-  under the label — verifies under the named key, the key the executor
-  resolves for the key id ([Security Rules](#security-rules)).
-
-**`check-evidence` (8)**
-: The argument field is one slot id, varbytes-framed. The slot id
-  addresses one slot of the multi-check declaration, and the declaration
-  orders the slots. The declared-slot evidence check fails closed: a
-  declared slot whose entry carries the evidence verifies through the
-  pipeline, a declared slot with no evidence is a failed check and
-  consumes one from the run's check count, and an undeclared slot fails
-  closed without consuming a check. The check pairs its verdict with the
-  challenge the run recorded ([Security Rules](#security-rules)).
+  varbytes-framed. The label MUST name the challenge the run recorded,
+  and the recorded squeeze MUST carry 32 octets. The key the executor
+  resolves for the key id binds the evidence container's canonical
+  public-key attribute, and a verifier program that carries a
+  public-input block pins that key once more: the key equals at least one
+  declared public-input value. The check consumes the first unconsumed
+  pushed signature material of the run's ledger — the material a
+  `push-proof` with the expected type `multisig` pushed — and verifies it
+  over the recorded challenge under the resolved key: the material's
+  embedded message MUST be empty, so it signs the squeeze alone. A check
+  that fails returns the material it consumed to the run's ledger
+  ([Security Rules](#security-rules)).
 
 **`verify-family` (9)**
 : The argument fields are the family id, varuint, and the material ids,
@@ -399,14 +401,15 @@ defined instructions are:
 : The argument fields are two step references, varuint each. Each
   reference is the zero-based instruction position of a check instruction
   (`check-freshness`, `check-path`, `check-key`, `check-signature`,
-  `check-evidence`, `check-combined-signature`, or
+  `check-combined-signature`, or
   `check-detached-signature`) that precedes the `and` step in the same
   program. The `and` instruction succeeds only when both referenced
   checks succeeded in this run. It is the verdict connective of the zoo
   checks: a verifier program that carries `check-combined-signature` or
-  `check-detached-signature` ends with an `and` verdict whose operands
-  are the checks the verdict composes. The run's consumed check count is
-  the count of its successful consumed checks.
+  `check-detached-signature` ends with an `and` or an `or` verdict whose
+  operands are the checks the verdict composes. The run's consumed check
+  count is the count of its failed checks
+  ([The Two-Stage Run Handoff](#the-two-stage-run-handoff)).
 
 **`push-data` (12)**
 : The argument field is one path, varbytes-framed. The run pushes the
@@ -452,14 +455,28 @@ defined instructions are:
   `check-detached-signature` carries a `challenge` instruction before it,
   and a run with no recorded squeeze fails the check.
 
+**`or` (17)**
+: The argument fields are two step references, varuint each, with the
+  same reference rules as `and`: each reference is the zero-based
+  instruction position of a check instruction that precedes the `or`
+  step in the same program. The `or` instruction succeeds when either
+  referenced check succeeded in this run, and it fails when both
+  referenced checks failed. A referenced check that failed returned the
+  pushed value it consumed to the run's ledger, so the other referenced
+  branch can consume the same material, and a check that follows the
+  verdict can try it. The `or` verdict's success masks the failures its
+  referenced checks recorded, and a run whose closing verdict composes
+  true reports that verdict's declared check position ([The Two-Stage
+  Run Handoff](#the-two-stage-run-handoff)).
+
 ### [Role Restrictions](#role-restrictions)
 
 The two forms restrict the instruction set each carries. The prover form
 carries `push` only. The verifier form carries `open`, `absorb`,
 `challenge`, `check-freshness`, `check-path`, `check-key`,
-`check-signature`, `check-evidence`, `verify-family`, `and`, `push-data`,
-`push-proof`, `push-vlad-signature`, `check-combined-signature`, and
-`check-detached-signature`.
+`check-signature`, `verify-family`, `and`, `push-data`,
+`push-proof`, `push-vlad-signature`, `check-combined-signature`,
+`check-detached-signature`, and `or`.
 
 A prover program MUST NOT carry any other instruction, and a verifier
 program MUST NOT carry `push`. An instruction outside its side's set
@@ -483,15 +500,15 @@ The caps bound a program container and its run:
 - the out-length of one challenge squeeze is at most 1024 octets;
 - a value an instruction absorbs or pushes is at most 1 MiB.
 
-The data-id cap applies to the data ids of `absorb` and `push`, and the
-slot id of `check-evidence` caps the same way. The path fields of
-`push-data` and `push-proof` and the key ids of `check-signature`,
-`check-combined-signature`, and `check-detached-signature` cap at 256
-octets as data ids. The label cap applies to the label of `challenge` and
-to the label of `check-signature`, and the expected-type field of
-`push-proof` caps at 128 octets as a label. A public-input block carries
-at most 256 values, and each value is subject to the 1 MiB value cap the
-same way an absorbed or pushed value is.
+The data-id cap applies to the data ids of `absorb` and `push`. The path
+fields of `push-data` and `push-proof` and the key ids of
+`check-signature`, `check-combined-signature`, and
+`check-detached-signature` cap at 256 octets as data ids. The label cap
+applies to the label of `challenge` and to the label of
+`check-signature`, and the expected-type field of `push-proof` caps at
+128 octets as a label. A public-input block carries at most 256 values,
+and each value is subject to the 1 MiB value cap the same way an
+absorbed or pushed value is.
 
 Every cap rejects its container before execution: the caps that are
 properties of the decoded bytes — the instruction count, the id lengths,
@@ -616,6 +633,27 @@ missing deposit table fails closed. The challenges the verifier run
 squeezes derive from its own re-traced absorb history, and
 `check-signature` accepts only a challenge the run recorded ([Security
 Rules](#security-rules)).
+
+The checks run one after another in program order. The run does not
+abort at a failed check: the run keeps executing, and a failed check
+consumes one from the run's check count. A check that consumes pushed
+signature material and fails returns the value it consumed to the run's
+ledger, so the other branch of an `or` verdict, or a check that follows,
+can consume the same material. The run's consumed check count is the
+count of its failed checks, and the declared check position of the check
+that succeeded is the count of the checks that failed before it. The
+`and` and `or` instructions are the verdict connectives over the
+references the run's checks recorded.
+
+A verdict that composes a succeeded verdict over its referenced check
+positions masks the failures those referenced checks recorded: a branch
+failure that the composition satisfied carries into no rejection, and
+the run rejects when the verdicts leave a failure unmasked or a check
+that no verdict references failed. The run's rejection reason is the
+first failure the verdicts left unmasked, and a run whose closing
+verdict composes true reports the closing verdict's declared check
+position, the count of the checks that failed before the succeeded
+check the closing verdict's composition reports.
 
 ### [The Producer Builder](#the-producer-builder)
 

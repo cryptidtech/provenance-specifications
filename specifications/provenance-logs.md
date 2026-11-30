@@ -89,7 +89,7 @@ This version (0.0.2) amends the validation flow and the evidence rules:
   carries multiproof evidence coverage for each affected key path and for each
   key it publishes, independent of the script runs
 - competing proposed entries resolve through an ordered ladder of five
-  tiers: the lower declared check position, then the governing lock
+  tiers: the lower check count of the dominant run, then the governing lock
   script's key path closer to the root, then the proof class the
   scheme-suite registry classifies, then the canonically lower declared
   public key, then the later consumed one-time
@@ -97,18 +97,19 @@ This version (0.0.2) amends the validation flow and the evidence rules:
   entries' content order, it always selects exactly one winner, and a
   one-time state reuse rejects before the ladder runs
 - the root key path carries exactly one multiproof verifier script whose
-  ordered declaration checks recovery-threshold evidence at check position
-  0 and single-key authorization evidence at check position 1; genesis
-  installs this pattern, and a proposal that changes the root locks
-  without reinstalling it rejects with a named root-pattern error
+  canonical program runs the explicit check ladder: the threshold
+  authorization check first, then the single-signer authorization check,
+  closed by the `or` verdict; genesis installs this program, and a root
+  lock whose framed program differs from the carried one installs its own
+  structure
 - a genesis entry is one of two classes only: the log-foot entry under
   the VLAD first lock, and the fork-child genesis under the parent
   governing script at the fork point; both keep the key-publication
   evidence duty, and both install the multiproof-era locks with the root
-  pattern
-- the multiproof evidence check joins the check counter: a false verdict
-  consumes one count, an undeclared slot fails closed with no count, and
-  a declared slot with no blob is a failed check
+  program
+- the checks run in program order: a failed check consumes one from the
+  check count and returns the pushed value it consumed, and the `and` and
+  `or` connectives compose the checks' verdicts
 - script selection ties govern only which verifier bytes run for a key path;
   they are not a competing-entry rule
 
@@ -125,6 +126,22 @@ This version (0.0.3) records the following changes from the 0.0.2 text:
   run re-traces its own absorb history
 - `/locks/<n>` becomes a resolvable view on an entry: its value is the
   canonical byte encoding of the entry's lock position `n`
+- the explicit check step model: the instruction zoo retires
+  `check-evidence` and its declared slots, `or` joins the zoo as the
+  second verdict connective beside `and`, a failed check consumes one
+  from the check count and returns the pushed value it consumed, a
+  succeeded verdict masks the failures its referenced checks recorded,
+  and the declared check position of the succeeded check is the verdict
+  value the winner rules compare
+- the standing root authorization program: the canonical program the
+  root key path carries has a nine-value public-input block — the
+  protocol label, the protocol version, the active sponge mode, the
+  seqno, the prev, lipmaa, and genesis-or-foot links, the threshold
+  recovery public key, and the single-signer public key — absorbs the
+  block, the vlad, the two anchor key values, `/entry/ops`, the entry's
+  locks, and its proofs except `/proofs/entry/`, pushes the
+  `/proofs/entry/` material, and closes with the two-check `or` ladder
+  over the two public-input pins
 - the standing-lock rules: the standing root lock program anchors
   `/keys/primary` and `/keys/recovery`, and a resolved state key MUST
   equal the evidence's public-key attribute and any declared
@@ -545,29 +562,31 @@ mutations affect — each path under the policy its governing lock container
 carries — and against the key or keys the entry publishes. A proposal MUST
 carry:
 
-- one authorization evidence for each affected key path, of the purpose
-  that path's policy prescribes; and
+- the authorization material its own lock containers verify, at the
+  `/proofs/entry/` name; and
 - one key-publication evidence for each key the entry publishes.
 
-Two error classes are the gate's rejections: a proposal with a missing or
-unverified evidence for an affected key path or a published key rejects, and
-a proposal that carries an evidence for a key the entry does not publish
-rejects. The containers an entry carries, and the VLAD first lock the log
+The gate's rejections are named errors: a proposal that carries no
+`/proofs/entry/` authorization material, a proposal with a missing or
+unverified publication evidence for a published key, and a proposal that
+carries an evidence for a key the entry does not publish reject. The
+containers an entry carries, and the VLAD first lock the log
 presents, resolve through the container execution model. A genesis entry is
 one of two classes only: the log-foot entry under the VLAD first lock, and
 the fork-child genesis under the parent governing container at the fork
 point. Both genesis classes keep the key-publication evidence duty of the
-gate, and both install the multiproof lock containers with the root pattern
+gate, and both install the multiproof lock containers with the root program
 of [The Root Lock Container](#the-root-lock-container). The log-foot
 genesis installs through the canonical genesis construction of [The
 Canonical Genesis Construction](#the-canonical-genesis-construction): its
 first lock is the canonical genesis verifier container the VLAD signs,
 and the run that validates it checks leaf 0 first and leaf 1 second. The
-affected-path authorization duty of the gate is the genesis run's own
-authorization: the `/proofs/entry/` genesis authorization evidence and
-the leaf order it verifies satisfy that duty for the standing-key paths
-the entry's ops install, and the key-publication evidence duty stays per
-published standing key. The fork-child genesis keeps the parent governing
+authorization duty of every entry is the entry run's own authorization: the
+`/proofs/entry/` authorization material the entry's own lock containers
+verify satisfies the duty, the genesis entry carries the genesis
+authorization at that name, and the leaf order the canonical genesis
+program fixes is the leaf order that run verifies. The key-publication
+evidence duty stays per published key. The fork-child genesis keeps the parent governing
 container at the fork point
 as the first lock its VLAD carries, and `Log.first_lock` seeds from
 `vlad.message()` in both classes. No in-place migration entry exists.
@@ -612,17 +631,13 @@ the published key byte for byte and a `key-algorithm` attribute that
 names the published key's codec.
 
 **check-signature**
-: Verifies the proof material of the unlock container over the recorded
-challenge using the key the data id resolves to — a key-value path over
-the log state. The check increments the check counter when it fails.
+: Verifies the pushed authorization material over the recorded challenge
+using the key the data id resolves to — a key-value path over the log
+state. The paired prover program deposits the material, and a verifier
+`push` step routes it to the run's data. A failed check consumes one from
+the check counter and returns the pushed material it consumed.
 This instruction understands the [Multi-Key][7] and [Multi-Sig][6]
 formats and is able to verify any digital signature they support.
-
-**check-evidence**
-: The run's declared-slot check: the slot id addresses a slot of the
-run's governing declaration, the addressed slot MUST admit the
-evidence container it verifies, and a slot the declaration does not
-declare fails closed.
 
 **push-data**
 : The argument field is one key-value path. The run pushes the value the
@@ -662,8 +677,18 @@ embedded message rejects.
 : The argument fields are two step references, each the zero-based
 position of a check step earlier in the same program. The `and` step
 succeeds only when both referenced checks succeeded in this run, and a
-verifier program that composes the zoo checks ends with one `and`
+verifier program that composes the zoo checks ends in one `and` or `or`
 verdict.
+
+**or**
+: The argument fields are two step references, each the zero-based
+position of a check step earlier in the same program. The `or` step
+executes both referenced checks and succeeds when either one succeeded in
+this run. A check that failed after consuming a pushed value returns it,
+so both branches try the same material, and the check count the run
+consumed is the count of its failed checks. The step follows the `and`
+verdict role: a verifier program that composes the zoo checks ends in one
+connective verdict.
 
 The role split of a pairing is the [Multi-Transcript Specification][12]
 (0.2.0)'s: the prover program of a pairing carries `push` steps only
@@ -679,13 +704,14 @@ its run, and the public-input block rules are the
 The unlock container of an entry is an explicit prover multiproof
 container: its statement binds the author's public key, the
 position-derived freshness of the pending entry, and the subject identity
-the event's actor claims, and its family payload carries the proof
-material the paired verifier program resolves. The unlocking entry
+the event's actor claims, and its family payload frames the pairing's
+push-only prover program. The entry's proof material itself travels in
+the entry's proofs map at the `/proofs/entry/` name. The unlocking entry
 references the proof and the other entry values to provide a solution to
 one of the governing lock containers of the current head entry of the
-provenance log, and its family payload carries the pairing's push-only
-prover program whose steps deposit the proof material and the entry
-values the paired verifier program's checks consume. By convention, when the pairing of the proposed new
+provenance log: the push-only prover program pushes the proof material
+and absorbs the entry values the paired verifier program's checks
+consume. By convention, when the pairing of the proposed new
 entry runs, the run context resolves the pending entry's values through
 the following key paths:
 
@@ -915,11 +941,14 @@ of the reference implementation, with the id the check resolves:
 5. the canonical labeled `absorb` steps — the fourteen labeled steps of
    the statement derivation, whose values the run context resolves and
    the program order fixes;
-6. `check-signature` — the key id `keys/primary` and the `sign-message`
-   label: the proof material of the unlock container verifies against the
-   signature key the log state publishes at `/keys/primary`, over the
-   `sign-message` squeeze the program's own `challenge` step squeezes
-   from the absorb history the run re-traced.
+6. `challenge` — the `sign-message`-labeled squeeze of 32 octets from
+   the absorb history the run re-traced;
+7. `push-proof` — the expected type `multisig`, and the `/proofs/entry/`
+   name: the Multisig material the entry attaches over the challenge;
+8. `check-signature` — the key id `keys/primary` and the `sign-message`
+   label: the pushed Multisig material verifies against the signature
+   key the log state publishes at `/keys/primary`, over the
+   `sign-message` squeeze step 6 recorded.
 
 Since lock containers are associated with a key-path which specifies when/if it is
 executed, the above program will always reference the signature key associated
@@ -953,37 +982,28 @@ check closed.
 
 Lock containers may themselves frame programs that carry several ordered
 checks standing in for logical "and" and "or" combinations of the check
-chains the earlier versions of this specification carried. In those cases, precedence is established by the "check
-counter". The check counter starts at zero and is incremented every time a
-check instruction runs and fails. The multiproof evidence check of the
-[Multi-Proof Specification][11] joins the same counter: a false verdict
-increments the check counter once, an evidence slot that the run's declaration
-does not declare fails closed and consumes no count, and a declared slot whose
-evidence blob is missing is a failed check. The check count of the run that
-accepts a proposed entry — its declared check position — is one input of
-[Resolving Competing Entries](#resolving-competing-entries), the ordered rule
-that resolves a conflict between competing proposed entries; the count alone
+chains the earlier versions of this specification carried. In those cases,
+precedence is established by the "check counter". The check counter starts
+at zero and is incremented every time a check instruction runs and fails.
+A failed check also returns any pushed value it consumed, so a later check
+of the same program can try the same material. The check count of the run
+that accepts a proposed entry is the count of its failed checks, and it is
+one input of [Resolving Competing Entries](#resolving-competing-entries),
+the ordered rule that resolves a conflict between competing proposed
+entries; the count alone
 no longer decides that conflict.
 
-Below is an example of the ordered slots of a governing declaration that
-enforce the proposed entry's evidence is either a threshold proof or a
-single-signer proof, in that order:
-
-1. check position 0 — the evidence slot that admits the `threshold` class;
-2. check position 1 — the evidence slot that admits the `single-signer`
-   class.
-
-Here, there are three verdict grades. Precedence comes from the governing
-declaration's order: the check count of a run is the position of the slot
-first in declaration order that admits the entry's evidence — the first
-admitting slot wins the match. A run whose evidence verifies in the slot at
-check position 0 reports the `SUCCESS(0)` verdict. A run whose threshold
-check fails and whose single-signer evidence verifies in the slot at check
-position 1 reports the `SUCCESS(1)` verdict. A run whose evidence satisfies
-neither slot rejects closed. If there are two competing entries and one
-provides a valid threshold proof and the other provides a valid single-signer
+The explicit check steps give the ladder its shape. A verifier program
+that closes with an `or` verdict whose referenced checks run the
+threshold-verified material first, then the single-signer-verified
+material, admits the entry's evidence in the `or` order: a run whose
+material verifies under the threshold check reports count 0, a run whose
+threshold check fails and whose material verifies under the single-signer
+check reports count 1, and a run whose material verifies under neither
+check rejects closed. If there are two competing entries and one provides
+a valid threshold proof and the other provides a valid single-signer
 proof, the one with the threshold proof takes precedence over the one with
-the single-signer proof because the check counter is lower for the entry
+the single-signer proof because the check count is lower for the entry
 with the threshold proof.
 
 In the case where competing entries satisfy the same lock container with the
@@ -1082,9 +1102,9 @@ people/services using a quantum-resistant one-time signature schemes such as a
 threshold Lamport signature. The winner ladder of
 [Resolving Competing Entries](#resolving-competing-entries) keeps this order
 for evidence classes: the `threshold` proof class outranks the
-`single-signer` class, and the declared check position of the root pattern
-puts the threshold check first. If the governing declaration has a threshold
-check that takes precedence over a single-signer check, then if a signing
+`single-signer` class, and the standing root program runs the threshold
+check first in its ladder. When a root program orders a threshold check
+ahead of a single-signer check, then if a signing
 capability is compromised and the attacker creates a new entry using a
 single-signer proof, the rightful owner of the log can then create a
 competing entry with the same sequence number using a threshold proof. The
@@ -1126,51 +1146,60 @@ repository all without a centralized server/service such as Github or Gitlab.
 
 #### [The Root Lock Container](#the-root-lock-container)
 
-The root key path `"/"` carries exactly one multiproof verifier container. The
-declaration of that container is the root pattern: the ordered coverage
-contract over the evidence slots the container accepts, in the terms of the
-[Multi-Proof Specification][11]. The root declaration checks the evidence
-in one fixed order:
+The root key path `"/"` carries exactly one multiproof verifier container,
+and the framed program of that container is the root program: the
+authorization program whose checks the explicit steps run in their fixed
+program order. The canonical root program of
+[The Standing Root Authorization Program](#the-standing-root-authorization-program)
+closes with the two-check `or` ladder:
 
-1. The recovery-threshold evidence check runs first, at check position 0.
-   The evidence it verifies carries a `threshold` proof class: the proof
-   verifies a t-of-n share set, such as the threshold recovery signature
-   of the social recovery above.
-2. The single-key authorization evidence check runs second, at check
-   position 1. The evidence it verifies declares one key, and the scheme
-   class of the evidence's codec is `single-signer`.
-3. Further evidence checks may follow at later check positions. The
-   declaration MAY order threshold evidence per signer set: each signer
-   set of a log — a faction — gets a check position of its own, and the
+1. The threshold authorization check runs first. The material it verifies
+   proves possession of `t` shares of the log's threshold set, such as the
+   threshold recovery signature of the social recovery above, and it
+   verifies under the threshold public key the program's public-input
+   block pins.
+2. The single-key authorization check runs second. The material it
+   verifies proves possession of the log's active single-signer key, and
+   it verifies under the single-signer public key the block pins.
+3. Further checks may follow at later program positions. A deployed root
+   program MAY order threshold evidence per signer set: each signer set
+   of a log — a faction — gets a check position of its own, and the
    earlier position outranks the later one in the winner rules of
    [Resolving Competing Entries](#resolving-competing-entries).
 
 The run reports its verdict with the consumed check count as the verdict
-value: the `SUCCESS(check_counter)` marker of the run carries the count,
-so the count is the declared check position the winner rules compare.
+value: the count of the run's failed checks is the check position the
+winner rules compare, so a run whose material satisfies the first check
+of the ladder reports count 0, and a run whose material satisfies a later
+check reports the count of the checks that failed before it.
 
-Genesis installs the root pattern. The two genesis classes the acceptance
+Genesis installs the root program. The two genesis classes the acceptance
 gate authorizes — the log-foot entry under the VLAD first lock, and the
 fork-child genesis under the parent governing container — both carry the
-lock set of the pattern. The log-foot genesis's first lock is the
+standing lock set. The log-foot genesis's first lock is the
 canonical genesis verifier container the VLAD signs, the fork-child
 genesis keeps its parent governing container as the first lock its VLAD
 carries, and both classes seed `Log.first_lock` from `vlad.message()`.
-A proposal that changes the locks of the `"/"`
-key path MUST reinstall the pattern: the root locks after the proposal
-carry the same declaration order. A proposal that changes `"/"` and does
-not reinstall the pattern rejects with a named root-pattern error.
+A proposal that changes the lock structure of the `"/"`
+key path carries the new structure in the locks its entry presents,
+and the installation detection compares the framed program
+bytes of the root lock: a root lock whose framed program
+differs from the program the entry's locks replace installs
+its own structure. A proposal
+whose root lock frames no program, or whose framed program fails to
+decode, rejects with a named root-pattern error.
 
 The standing root lock program anchors the two key paths the log state
-stands on: its single-key check resolves its key id at `/keys/primary`,
-the log's active signature key, and its recovery-threshold check
-resolves its key id at `/keys/recovery`, the log's threshold set. The
+stands on: its threshold check verifies under the public-input pin that
+equals the published `/keys/recovery` value, the log's threshold set, and
+its single-key check verifies under the pin that equals the published
+`/keys/primary` value, the log's active signature key. The
 canonical genesis construction of
 [The Canonical Genesis Construction](#the-canonical-genesis-construction)
-installs both keys, and the anchors do not move through a rotation — a
-rotation entry publishes its successor key and its successor's
-possession proof, and the standing locks stay installed over the same
-anchor paths.
+installs both keys, and the anchor paths do not move through a rotation:
+a rotation entry publishes its successor key and its successor's
+possession proof, and the lock containers re-seal over the refreshed
+block on every authorized entry.
 
 The recovery tier is the threshold set the `/keys/recovery` anchor
 backs. The genesis ceremony backs the anchor with a real t-of-n Lamport
@@ -1182,10 +1211,82 @@ records the leaf index of every share a run consumes, the site persists
 that guard state, and an evidence whose share leaf is already recorded
 rejects the entry fail-closed.
 
-Governing declarations use one-time codec classes only: every slot that
-the declaration of a governing lock container admits carries the
-`one-time` property of the scheme-suite registry, so the evidence a
-governing run verifies consumes a one-time state position.
+The material the standing program's checks verify consumes one-time
+state: every authorization a standing run verifies rides a scheme whose
+codec class carries the `one-time` property of the scheme-suite registry,
+so a governing run's verification consumes a one-time state position.
+
+#### [The Standing Root Authorization Program](#the-standing-root-authorization-program)
+
+The standing root authorization program is the canonical program the root
+key path carries. A deployment MAY frame a different root program; the
+canonical program is what the reference implementation frames when no
+other is supplied. Its public-input block carries nine values in index
+order: the canonical context prefix the statement rules pin, then the
+authorized entry's position set, then the two anchor keys.
+
+- `public:<0>` — the protocol label octets;
+- `public:<1>` — the protocol-version octets (the varuint encoding the
+  [Multi-Transcript Specification][12] (0.2.0)'s Protocol Context
+  defines);
+- `public:<2>` — the sponge-mode octets: the active sponge mode id's
+  varuint encoding;
+- `public:<3>` — the seqno of the entry the program authorizes, in its
+  canonical varuint encoding;
+- `public:<4>` — the entry's previous-entry link, in its canonical
+  multihash encoding;
+- `public:<5>` — the entry's lipmaa link, in its canonical multihash
+  encoding;
+- `public:<6>` — the log's genesis or foot link, in its canonical
+  multihash encoding; the genesis entry's own foot value is the empty
+  value, because the foot of the genesis entry is the entry's own hash;
+- `public:<7>` — the threshold recovery public key, the published
+  `/keys/recovery` value, in its canonical Multikey encoding;
+- `public:<8>` — the single-signer public key, the published
+  `/keys/primary` value, in its canonical Multikey encoding.
+
+The absorb list runs in canonical order: `public:<0>` through
+`public:<8>` in index order, then the vlad, then the published
+`/keys/recovery` value, then the published `/keys/primary` value, then
+`/entry/ops`, then the `/locks/<n>` values of the entry in index order,
+then the `/proofs/<name>` values in canonical name order except
+`/proofs/entry/`. The absorbed values bind the authorization to the
+whole lock set: every prover proof of the pairing is created by
+committing to the locks of the current entry, along with the other
+absorbed data, before the challenge that generates the proof data
+derives.
+
+The program runs its steps in order:
+
+1. `open` — the deposit table the paired prover run deposited, which the
+   run loads fail-closed as its first instruction;
+2. the absorb list of the block, the anchor keys, and the entry in the
+   canonical order above;
+3. `challenge` — the `sign-message` squeeze: the label is the UTF-8
+   octets of `sign-message` and the out-length is 32;
+4. `push-proof` — the run resolves the `/proofs/entry/` path and pushes
+   the authorization material into the run's data, bound to the
+   Multi-Sig type it names;
+5. `check-detached-signature` — the threshold check, whose key id is the
+   public-input id `public:<7>`: the material verifies under the
+   threshold public key over the recorded squeeze;
+6. `check-detached-signature` — the single-signer check, whose key id is
+   the public-input id `public:<8>`: the material verifies under the
+   single-signer public key over the same squeeze;
+7. `or` — the closing verdict whose two step references are the
+   positions of the two checks.
+
+A threshold-material entry succeeds at count 0: the threshold check
+succeeds and the single-signer check fails and returns the material. A
+single-signer entry succeeds at count 1: the threshold check fails,
+returns the material, and the single-signer check succeeds. An entry
+whose material satisfies neither check rejects closed.
+
+The lock containers that carry the program re-seal per authorized entry
+over the nine-value block: the framed program bytes stay stable across the
+entries, and the block values and the container attributes carry the
+authorized entry's own position set. A site that adopts the log pins the
+framed root program at first contact.
 
 ### [Resolving Competing Entries](#resolving-competing-entries)
 
@@ -1206,10 +1307,13 @@ the governing lock container's key path and that run's check count.
 **The ladder.** Over the fully valid competitors, in order:
 
 1. The entry whose dominant run has the lower check count wins. The check
-   count is the declared check position of the run: it is the position of
-   the check that succeeded within the governing declaration's order, so a
-   run whose evidence satisfied an earlier declared check consumed fewer
-   checks.
+   count is the dominant run's declared check position: the count of the
+   checks that failed before the succeeded check of the run's closing
+   verdict. A run whose material satisfies the first check of
+   the program's ladder reports
+   count 0, and a run whose material satisfies a later check reports the
+   count of the checks that failed before it, so a run whose material
+   satisfied an earlier check has the lower count.
 2. Competitors whose dominant runs carry equal check counts resolve by the
    dominant run's governing lock container key path: the entry whose dominant
    run ran under the key path closer to the root `"/"` branch wins. The rule
@@ -1228,14 +1332,14 @@ the governing lock container's key path and that run's check count.
    identifiers.
 5. Competitors whose evidence declares the same canonical public key
    resolve by the consumed one-time state position: the entry whose
-   evidence consumed the later one-time state position wins. Governing
-   declarations use one-time codec classes only
+   evidence consumed the later one-time state position wins. The standing
+   root program's checks verify one-time codec classes only
    ([The Root Lock Container](#the-root-lock-container)), so the competitors
    that reach this rung carry one-time evidence, and a reuse of a consumed
    one-time position rejects at validation, before the ladder runs.
 
 The ladder terminates for every input. The rungs compare only evidence
-facts — check positions, governing key paths, registry classes, declared
+facts — check counts, governing key paths, registry classes, declared
 keys, and consumed one-time state positions — and every rung either
 separates the competitors or falls through to the next rung. A competitor
 whose declared key already carries a consumed one-time position rejects as
@@ -1362,7 +1466,7 @@ nothing. The steps:
 9. Assemble the genesis entry: the `vlad` field carries the VLAD, the
    `prev` and lipmaa links stay empty, the seqno is 0, the `ops`
    region carries the ceremony's entry ops, the `locks` region carries
-   the lock containers the root pattern installs, the entry carries
+   the lock containers the root program installs, the entry carries
    the genesis unlock, and the proofs map carries the key-publication
    evidence the acceptance gate demands for each published standing
    key and the detached genesis authorization at the `/proofs/entry/`
@@ -1400,7 +1504,7 @@ The fork-child genesis class follows the same ceremony with one
 binding difference: the container the child's VLAD signs is the parent
 governing container at the fork point, that container stays the
 child's first lock, and the child's standing keys install through its
-first entry's ops under the root pattern.
+first entry's ops under the root program.
 
 ## [Forking Provenance Logs](#forking-provenance-logs)
 
@@ -1412,7 +1516,7 @@ container to validate the first entry in the child log: a fork stays under
 the parent governing container at the fork point, and the parent governing
 container decides which evidence authorizes the child's genesis. The first
 entry in the child log installs the multiproof lock containers that govern
-the child from its second entry on, and the root pattern of
+the child from its second entry on, and the root program of
 [The Root Lock Container](#the-root-lock-container) is part of that install.
 The fork-child genesis under the parent governing container is one of the two
 genesis classes the acceptance gate authorizes.

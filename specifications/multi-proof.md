@@ -155,6 +155,14 @@ This version (0.5.0) records the following changes from the 0.4.0 text:
 - the verifier zoo instructions at tags 11 through 16: `and`,
   `push-data`, `push-proof`, `push-vlad-signature`,
   `check-combined-signature`, and `check-detached-signature`
+- the `or` verdict connective at tag 17 and the explicit-step check
+  model: the checks run one after another, a failed check consumes one
+  from the run's check count and returns the pushed value it consumed
+  so the other branch of an `or` verdict can consume the same material,
+  a succeeded verdict masks the failures its referenced checks
+  recorded, the run's check count is the count of its failed checks,
+  and the retired `check-evidence` instruction and its declared-slot
+  semantics leave the design with tag 8 failing closed at decode
 - the producer builder replaces the derive operation: it traces the
   verifier program's absorb list against the producing context,
   squeezes the challenge the program's `challenge` instruction names,
@@ -583,8 +591,12 @@ The **role** field names the side of the proof the container is for:
 
 - `verifier` — wire id `0`; the container's family payload carries the
   challenge program the executor runs and the family policy material.
-- `prover` — wire id `1`; the container's family payload carries the
-  family proof material the prover produces.
+- `prover` — wire id `1`; the container's family payload carries either
+  the framed push-only prover program, which opens with the prover-program
+  sigil `0xd04010` of the [Multi-Transcript
+  Specification][MULTI-TRANSCRIPT], or the family proof material the
+  prover produces; the sigil the payload opens with dispatches the two
+  forms.
 
 Another role value rejects at decode (`ReservedRole`). The role of a
 container is a wire property of the container, not a statement attribute:
@@ -1179,7 +1191,7 @@ property is one of `one-time` and `reusable`: a `one-time` codec consumes
 one-time state per proof, and the consumed datum is the codec's one-time
 state position. The XMSS rows, the Lamport-Merkle rows, and the MPCitH
 KEM rows classify `one-time`; every other row classifies `reusable`. The
-classification feeds the check positions of a governing declaration and
+classification feeds
 the winner ladder of the [Provenance Logs Specification][PROVENANCE-LOGS]:
 the `threshold` class outranks the `single-signer` class, and the
 consumed one-time state position separates the competitors that declare
@@ -1329,42 +1341,49 @@ The program run's verdict is the verification's verdict. There is no
 second verdict beside it, and no policy choice turns a failed program
 step into a pass. The eight steps of [The Uniform Verification
 Pipeline](#the-uniform-verification-pipeline) are the mechanism the
-program drives; a step's failure fails the run, and a failed check
-consumes nothing it did not declare.
+program drives; a step's failure fails the run before any check of the
+program run consumes a count.
 
-The check instructions of a program keep the declared-slot semantics:
-the [Multi-Transcript Specification][MULTI-TRANSCRIPT] defines the
-`check-evidence` instruction's declared slots and their fail-closed
-consumption rules, and one governing declaration orders the slots a
-container accepts. A declared slot whose entry carries the evidence
-verifies through the pipeline, and a false verdict consumes one from
-the run's check count; a declared slot whose entry carries no blob
-fails the check and consumes one from the run's count; an undeclared
-slot fails closed and consumes no count. The verdict carries the
-consumed check count, and the count is the declared check position that
+The check instructions of a program run one after another in program
+order. The run does not abort at a failed check: the run keeps
+executing, and every failed check consumes one from the run's check
+count. A check that consumes pushed signature material and fails
+returns the value it consumed to the run's ledger, so the other branch
+of an `or` verdict, or a check that follows, can consume the same
+material. A check that fails past the 256-check cap fails the run
+closed. The run's consumed check count is the count of its failed
+checks, and the declared check position of the check that succeeded is
+the count of the checks that failed before it; that count is the value
 the winner rules of the [Provenance Logs
-Specification][PROVENANCE-LOGS] compare. The root pattern of that
-specification orders the declaration of the governing container at the
-root key path: the recovery-threshold evidence check at check position
-0, the single-key authorization evidence check at check position 1, and
-further checks at later positions. Every governing declaration uses
-one-time codec classes only: each slot it declares admits codecs that
-the scheme-suite registry classifies `one-time`
-([The Scheme-Suite Registry](#the-scheme-suite-registry)), so the
-evidence the slot verifies consumes a one-time state position.
+Specification][PROVENANCE-LOGS] compare.
 
-The zoo checks are verifier-side. The retained `check-signature` keeps
-its state-path anchored semantics. `check-combined-signature` verifies
-the combined multisig whose embedded message is the executing
-container's own canonical verifier-container bytes — a combined
-multisig is admissible only as a container-internal identity commit.
-`check-detached-signature` verifies the detached multisig over the
-run's own re-derived squeeze, and evidence payloads stay detached. The
-`and` instruction composes the canonical ending — the genesis order
-checks leaf 0, the VLAD's combined identity commit, first and leaf 1,
-the detached genesis authorization, second. The one-time guard records
+A verdict that composes a succeeded verdict over its referenced check
+positions masks the failures those referenced checks recorded: a branch
+failure that the composition satisfied carries into no rejection, and
+the run rejects when the verdicts leave a failure unmasked or a check
+that no verdict references failed. The run's rejection reason is the
+first failure the verdicts left unmasked, and a run whose closing
+verdict composes true reports the closing verdict's declared check
+position, the count of the checks that failed before the succeeded
+check the closing verdict's composition reports.
+
+The zoo checks are verifier-side. The retained `check-signature`
+consumes the first unconsumed pushed `multisig` material of the run's
+ledger, the material a `push-proof` with the expected type `multisig`
+pushed, and verifies it, its embedded message empty, over the recorded
+challenge under the key that binds the evidence's canonical public-key
+attribute. `check-combined-signature` verifies the combined multisig
+whose embedded message is the executing container's own canonical
+verifier-container bytes — a combined multisig is admissible only as a
+container-internal identity commit. `check-detached-signature` verifies
+the detached multisig over the run's own re-derived squeeze, and
+evidence payloads stay detached. The `and` and `or` instructions
+compose the canonical ending — the genesis order checks leaf 0, the
+VLAD's combined identity commit, first and leaf 1, the detached genesis
+authorization, second — and the `or` verdict succeeds when either
+referenced check succeeded. The one-time guard records
 each consumed leaf, and the site persists the guard state. The run's
-consumed check count is the count of its successful consumed checks.
+consumed check count is the count of its failed checks.
 
 **The log runtime**
 

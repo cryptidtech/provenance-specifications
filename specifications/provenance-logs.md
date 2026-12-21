@@ -1,5 +1,5 @@
 # Provenance Logs Specification
-**Version: 0.0.1** \
+**Version: 0.1.0** \
 **Status: Pre-draft** \
 © 2024 Cryptid Technologies, Inc.
 
@@ -16,17 +16,36 @@ This specification is subject to the [Community Specification License 1.0][3]
     2. [Normative References](#normative-references)
     3. [Terms and Definitions](#terms-and-definitions)
 3. [Specification](#specification)
-   1. [Features](#features)
-   2. [Entry](#entry)
-   3. [Virtual Name Space](#virtual-name-space)
-   4. [Hierarchical Keys](#hierarchical-keys)
-   5. [Values](#provenance-values)
-   6. [Mutation Operations](#mutation-operations)
-   7. [Unlock and Lock Scripts](#unlock-and-lock-scripts)
-      1. [Validating a Proposed Entry](#validating-a-proposed-entry)
-      2. [Unlock and Lock Script Functions](#unlock-and-lock-script-functions)
-   8. [Forking Provenance Logs](#forking-provenance-logs)
-      1. [Example Forking Using Delegation](#example-forking-using-delegation)
+    1. [Features](#features)
+    2. [Entry](#entry)
+    3. [Name-Path Space](#name-path-space)
+    4. [Name-Paths](#name-paths)
+    5. [The Name-Value Store](#the-name-value-store)
+    6. [Mutation Operations](#mutation-operations)
+    7. [The Keys Rule](#the-keys-rule)
+    8. [The Possession Rule](#the-possession-rule)
+    9. [The Reserved Names](#the-reserved-names)
+    10. [Example Mutations](#example-mutations)
+4. [Authorization](#authorization)
+    1. [Purposes and Families](#purposes-and-families)
+    2. [Locks and Bindings](#locks-and-bindings)
+    3. [Locks in an Entry](#locks-in-an-entry)
+    4. [Reference Names](#reference-names)
+    5. [Evaluation Rules](#evaluation-rules)
+    6. [Build Order of an Entry](#build-order-of-an-entry)
+    7. [Canonical Prover and Verifier Pairs](#canonical-prover-and-verifier-pairs)
+        1. [The Genesis Lock](#the-genesis-lock)
+        2. [The Standing Entry-Authorization Lock](#the-standing-entry-authorization-lock)
+        3. [The Key-Publication Lock](#the-key-publication-lock)
+        4. [Lock Rules](#lock-rules)
+    8. [Verification of an Entry](#verification-of-an-entry)
+    9. [Resolving Competing Entries](#resolving-competing-entries)
+    10. [The Canonical Genesis Construction](#the-canonical-genesis-construction)
+    11. [One-Time Leaf Rules](#one-time-leaf-rules)
+    12. [Delegation](#delegation)
+    13. [Forced Recovery Using Priority](#forced-recovery-using-priority)
+5. [Forking Provenance Logs](#forking-provenance-logs)
+    1. [Example Fork](#example-fork)
 
 ## [Foreword](#foreword)
 
@@ -59,18 +78,82 @@ NOT THE OTHER MEMBER HAS BEEN ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ## [Introduction](#introduction)
 
-This specification describes the specification for a hash-linked data structure 
-that is a cryptographically verifiable provenance log. 
-Provenance logs are constructed as a singly-linked list of entries that contain 
-an arbitrarily long, ordered list of mutable operations to a virtual key-value 
-store as well as a set of cryptographic puzzles that must be solved by the next entry in the list for it to remain valid. 
-This design ensures delegatable, recoverable and revocable write control over the log.
+This specification describes a hash-linked data structure that is a
+cryptographically verifiable provenance log. A provenance log is a
+singly-linked list of entries. Each entry holds an ordered list of mutation
+operations on a name-value store, and each entry carries a complete binding
+list: name-path to lock pairs. The binding lists decide which next entry is
+valid. This design gives delegatable, recoverable, and revocable write
+control over the log.
 
 ### [Current Status](#current-status)
 
-Provenance Logs are fully defined by this specification and meets all of the needs
-of the current set of use cases. If there are new functions needed to meet new
-use cases please file a proposal as an issue in this repository.
+Provenance Logs are fully defined by this specification. The specification
+meets the needs of the current use cases. To propose a new function for a
+new use case, file an issue in this repository.
+
+The versions 0.0.2 and 0.0.3 defined an authorization model of paired
+programs. This version (0.1.0) replaces that model. The changes are:
+
+- **Two-role Multiproof.** Each lock and each proof generator is a
+  `Multiproof` of the [Multi-Proof Specification][11]. It has one of two
+  roles, prover or verifier. It holds exactly one stack transcript of the
+  [Multi-Transcript Specification][12].
+- **Name-value store.** The state of a log is a map of name-paths onto
+  values. A value is *nil*, *str*, or *data*. Folders are the branch
+  prefixes of stored names, and the store holds leaf names alone.
+- **Two ops.** The ops are `Update` and `Delete`. An `Update` carries one
+  value. The `Noop` op is removed, and no op carries a lock field.
+- **Binding lists.** Each entry carries a complete binding list. A binding
+  pairs one name path with one verifier `Multiproof`, the lock. The
+  binding at `/` carries the `EventAuthorization` purpose, and every
+  collection holds a grant. The genesis entry carries the genesis lock of
+  the VLAD at `/`.
+- **Context names.** A value that is not a store name has a virtual name
+  under the reserved prefix `/ctx`. One `Context` implementation for each
+  validation kind binds these names.
+- **No unlock.** The entry has no unlock field. The proof data of an entry
+  lives only in its proofs map.
+- **Reference names.** A verifier reads the proof data, the entry, and the
+  keys through the names of [Reference Names](#reference-names).
+- **Committed-state resolution.** A plain name-path resolves against the
+  committed state. An entry cannot replace the key that authorizes it.
+- **Build order.** A producer builds the possession proofs and the
+  op and binding run proofs first, and the entry-authorization proof last.
+- **The decision rule.** The governing bindings are the binding list of
+  the previous entry. The binding at `/` runs one time per entry, with
+  the proof `entry`. Every other binding of the collection of an op
+  target or of a binding change runs one time per target. The order of
+  the runs does not change the decision.
+- **Exact proofs.** The proofs map carries exactly the proof data that the
+  runs of the entry require, keyed on the proof-name set.
+- **The keys rule.** An update whose value decodes as a `Multikey` sits
+  under `/keys/`, and an update under `/keys/` carries a public `Multikey`.
+- **The possession rule.** An op that writes a public `Multikey` under
+  `/keys/` needs a possession proof of that key, whose challenge the entry
+  body and the op index derive.
+- **Check count rule.** A passed check reports the count of the checks
+  that failed before it. A check count above the cap is an evaluation
+  error.
+- **Recovery-first priority.** The standing entry-authorization lock checks
+  the recovery threshold key first and the primary key second. A recovery
+  proof wins over a primary-key proof.
+- **Canonical prover and verifier pairs.** This document defines three
+  fixed lock transcripts, each with its prover. They are the genesis lock,
+  the standing entry-authorization lock, and the key-publication lock.
+- **The ladder.** The winner ladder for competing entries starts with the
+  check count of the entry-authorization run.
+- **CID links.** The previous link, the lipmaa link, the entry address,
+  and the log links are CIDs of IPFS [CID version 1][13]. Every link whose
+  digest names an entry carries the `provenance-log-entry` target codec,
+  and the null links carry the null CID. The wire is the multiformats form
+  alone, and the wire version is 6.
+- **One-time leaf rules.** The provider enforces distinct leaves in one run.
+  It rejects a leaf reuse, and it persists each key advance before it
+  releases a signature.
+
+This release has no compatibility path. An entry of an earlier version does
+not decode, and a 0.1.0 entry does not decode in an earlier implementation.
 
 ### [Normative References](#normative-references)
 
@@ -85,34 +168,114 @@ This document refers to `multi-key` encoded cryptography keys. The normative
 reference for which can be found in the [multiformats multi-key
 specification][7].
 
-This document refers to the `wacc` VM API. The normative reference for which can
-be found in the [wacc_api_specification][8].
+This document refers to `multihash` values. The normative reference for which
+can be found in the [Multi-Hash specification][10].
+
+This document refers to the `Multiproof` container, its roles, its public
+values, and the `Context` model. The normative reference for which can be
+found in the [Multi-Proof Specification][11].
+
+This document refers to the stack transcript, its commands, and its caps. The
+normative reference for which can be found in the [Multi-Transcript
+Specification][12].
 
 This document refers to `vlad`s. The normative reference for which can be found
 in the [vlad specification][9].
 
-This document refers to `cid`s. The normative reference for which can be found
-in the [ipfs_content_identifier specification][https://docs.ipfs.tech/concepts/content-addressing/].
-
 ### [Terms and Definitions](#terms-and-definitions)
 
 **DAG**
-: A directed acyclic graph. 
+: A directed acyclic graph.
 
 **LipmaaLinks**
-: A cryptographically secure hash of some older 
-entry in the log, chosen such that there are 
-short paths between any pair of entries.
+: A cryptographically secure hash of some older entry in the log. The log
+chooses the entry so that short paths exist between any pair of entries.
 
-**CBOR**
-: Concise Binary Object Representation that is a self-describing
-binary data serialization format.
+**Multihash**
+: A self-describing hash value: the varuint of the hash codec, the varuint
+of the digest length, and the digest octets.
 
-**Noop**
-: No operation
+**Null Link**
+: The null CID: the CID version one whose target codec is the identity
+codec and whose multihash is the null multihash. The genesis position
+carries it in its links.
 
 **Seqno**
-: A sequence number represented as a positive integer.
+: A sequence number represented as a non-negative integer. The first
+entry of a log carries `0`.
+
+**Name-Path**
+: A UTF-8 path that names one value or one branch of the store, for
+example `/keys/primary`. A branch path carries the trailing separator.
+
+**Value**
+: The state at one leaf name-path: one of *nil*, *str*, or *data*.
+
+**Branch**
+: A name-path with the trailing separator. A branch names the whole
+subtree under it, and the store holds branch prefixes only implicitly,
+as the prefixes of the stored leaves.
+
+**Leaf**
+: A name-path without the trailing separator. A leaf names one value of
+the store.
+
+**Lock**
+: A verifier `Multiproof` that a binding carries.
+
+**Lock Address**
+: The 66-octet multihash of the canonical bytes of a lock: the two
+multihash prefix octets and the 64-octet digest.
+
+**Binding**
+: One name-path to lock pair of the binding list. The binding at `/` is
+the standing entry-authorization binding.
+
+**Binding List**
+: The complete binding set of the log after one entry, one binding per
+name path, in ascending path order. Every entry carries one list.
+
+**Governing Binding List**
+: The binding list of the previous entry. The decision rule evaluates a
+proposed entry against it.
+
+**Entry-Authorization Lock**
+: The lock of the standing entry-authorization binding at `/`. It
+authorizes each next entry of the log.
+
+**Reserved Name**
+: A name the log defines. The store rejects every op on a reserved name
+or its subtree.
+
+**Genesis Lock**
+: The verifier `Multiproof` that the VLAD of a log commits. It
+authorizes the genesis entry.
+
+**Context Name**
+: A virtual name under the prefix `/ctx`. A `Context` implementation binds
+it. It is not a name-path of the store.
+
+**Key-Publishing Op**
+: An `Update` op whose written value decodes as a public `Multikey`.
+
+**Key-Publication Lock**
+: A lock with the purpose `KeyPublication`. It checks a detached signature
+by the key that a key-publishing op writes.
+
+**Proof Data**
+: The single value that a prover run leaves on its stack. The producer
+stores it in the proofs map of the proposed entry.
+
+**Check Count**
+: The number of plain checks that failed in a verifier run before the run
+stopped.
+
+**Committed State**
+: The name-value store after the ops of every accepted entry, from the foot
+to the head.
+
+**Proposed State**
+: The committed state with the ops of the proposed entry applied.
 
 ## [Specification](#specification)
 
@@ -126,768 +289,1122 @@ Provenance Logs support the following list of features:
   forming a DAG of logs.
 * Stable, non-key-material identifier to scope/namespace each branch in the
   DAG of logs.
-* [WACC VM][8] verification script for the next entry is stored inline or
-  externally in a content-addressable storage.
-* Serialization to/from DAG-CBOR for automated retrieval of the entire log.
+* The binding list of each entry carries every lock of the log after the
+  entry, one verifier `Multiproof` per name path. The decision rule
+  evaluates the governing binding list of the previous entry, and the
+  proofs map holds the proof data of those runs.
+* Serialization in multiformats terms alone: the wire opens with the
+  `provenance-log-entry` codec, the links are CIDs, and the wire version
+  is 6.
 
 ### [Entry](#entry)
 
-Each entry contains the entry's version, the VLAD identifier,
-the CID for the previous entry, the CID of the lipmaa predecessor,
-the entry's sequence number, the list of mutation operations, the lock
-scripts for validating the next entry, the unlock script used for validating
-this entry and the proof data for validating this entry.
+Each entry contains these fields, in the wire order:
 
-### [Virtual Name Space](#virtual-name-space)
+1. the entry version
+2. the VLAD identifier
+3. the CID link of the previous entry
+4. the CID link of the lipmaa predecessor
+5. the sequence number
+6. the list of mutation operations
+7. the binding list, the complete binding set of the log after the
+   entry, as defined in [Locks in an Entry](#locks-in-an-entry)
+8. the proofs map, which holds the proof data of the runs the decision
+   rule requires, keyed by proof name
 
-Provenance logs are a sequence of entries that each contain an ordered list
-of mutation operations applied to a virtual key-value pair store. There are
-three different possible operations: `update`, `delete`, and `noop`. `update` 
-creates/modifies the value associated with a key-path. `delete`
-removes a key-value pair. `noop` does nothing, but does
-"touch" the associated key-path and is important for the lock script execution
-system. As each entry in the log is verified and processed, the mutations
-contained within are applied to the virtual key-value pair storage. These pairs
-have no intrinsic meaning. It is expected that they will have meaning in the
-context of the [WACC VM][8] lock and unlock scripts as well as in the
-context of applications consuming the logs.
+An entry has no unlock field. The wire carries no entry address: the
+address of an entry is the address that its complete canonical wire
+digests, and the site recomputes it.
 
-### [Hierarchical Keys](#hierarchical-keys)
+The wire opens with the `provenance-log-entry` codec and carries the
+wire version `6` alone. The version `5` and every earlier version reject
+at decode. The wire is the multiformats form alone.
 
-The keys in the virtual key-value pair system are [UTF-8](https://www.w3schools.com/charsets/ref_html_utf8.asp) strings of printable
-characters and are hierarchical in nature. They work similarly to file paths in
-Linux in that they use the forward slash `/` character as the separator. All
-keys must begin with the `/` character. Multiple `/` characters together are
-invalid. Key-paths that end with a `/` are called branch key-paths and
-key-paths that do not are called leaf key-paths. It is correct to mentally
-think of branches like filesystem folders and leaves like files inside folders.
-A branch can contain other branches and/or leaves.
+The log applies these link rules:
 
-### [Values](#provenance-values)
+- **Self-address.** Each entry is its own content address. The address
+  is one CID whose target codec is the `provenance-log-entry` codec and
+  whose hash is the multihash over the complete canonical bytes of the
+  entry, including the proofs map. The default build digests the entry
+  with blake3, and the `fips` build digests it with SHA2-512; the digest
+  is 64 octets either way, so the address multihash carries the two
+  prefix octets and the 64 digest octets, 66 octets in total.
+- **Link form.** The previous link and the lipmaa link carry the same
+  CID form as the entry address: the CID version one, the
+  `provenance-log-entry` target codec, and the 64-octet digest. A link
+  whose version is not the CID version one, whose target codec is not
+  `provenance-log-entry`, or whose digest is not 64 octets rejects the
+  entry. The null link alone is exempt from the three checks.
+- **Null link.** The null link is the null CID. The genesis position
+  carries the null link in its prev field, and a position off the lipmaa
+  chain carries the null link in its lipmaa field.
 
-The values in the key-value pair store are self describing and can take one of
-three values: *nil*, *str*, or *data*. *nil* is an empty value. *str*
-is a UTF-8 text string. *data* is a binary blob.
+The foot of the log is the address of its first entry, and the head is
+the address of its most recent entry. Both carry the link form.
+
+Two virtual values of the entry are available to the transcripts:
+
+- `/entry` is the proposed entry without its entry-authorization proof.
+  It is the complete canonical wire with the proof name `entry` dropped
+  from the proofs map.
+- `/ctx/entry/body` is a Context name that a binding run binds. It is
+  the proposed entry without its proofs map: the wire up to and
+  including the binding list.
+
+Both values hold the version, the VLAD, the links, the sequence number,
+the ops, and the binding list, in their canonical encoding. Each
+canonical transcript absorbs one of them directly. Each proof therefore
+binds to the position, the ops, and the bindings of one entry.
+[The Keys Rule](#the-keys-rule) derives every possession challenge from
+the body value and the op index.
+
+### [Name-Path Space](#name-path-space)
+
+The state of a provenance log is the name-value store: a map of
+name-paths onto values. Each entry holds an ordered list of mutation
+operations on that map. A site verifies each entry of the log and applies
+its ops to the store. The store holds leaf name-paths alone, and the
+branch prefixes of the stored leaves are the folders of the namespace.
+The log defines a set of [reserved names](#the-reserved-names). The
+other names are user names, which the ops create. The names have no
+intrinsic meaning. They get meaning from the locks that the binding
+list binds, and from the applications that use the log.
+
+A plain name-path of the store resolves against the committed state. An
+entry cannot replace the value that authorizes it.
+
+### [Name-Paths](#name-paths)
+
+A name-path is a [UTF-8](https://www.w3schools.com/charsets/ref_html_utf8.asp)
+string. The name-paths are hierarchical. They work
+like the file paths of Linux, with the forward slash `/` as the separator.
+
+1. A name-path MUST begin with the `/` character.
+2. A name-path MUST NOT hold two or more `/` characters together. The
+   decoder collapses a run of separators to one separator.
+3. The parent of a name-path is the name-path without its last segment. The
+   parent of `/keys/primary` is `/keys/`. The parent of `/keys/` is `/`.
+4. A name-path carries at most 1024 octets of UTF-8 and at most 32
+   separator characters.
+5. A leaf name-path carries no trailing separator, and a branch
+   name-path ends with the separator.
+
+The branch or leaf form of the name-path, not the stored state, tells a
+branch from a leaf.
+
+### [The Name-Value Store](#the-name-value-store)
+
+The store maps every stored leaf name-path onto one value. The value is
+self-describing. It is one of three variants: *nil*, *str*, or *data*.
+"nil" is an empty value. "str" is a UTF-8 text string. "data" is a
+binary blob, and its payload can carry the canonical wire bytes of a
+published key. [The Keys Rule](#the-keys-rule) tells which writes are
+key publications.
+
+The canonical value frame is the varuint of the value id, and then, for
+the payload-carrying ids, the varuint of the payload length and the
+payload:
+
+```text
+<value>       ::= 0 <empty>            # nil
+                | 1 <varuint> <utf8>   # str
+                | 2 <varuint> <octets> # data
+```
+
+The store keeps these invariants after each op:
+
+- Every stored name-path is a leaf, and a leaf carries exactly one
+  value.
+- The branch prefixes of the stored leaves are the folders of the
+  namespace, and the store holds no value at a folder name.
+
+A read of a leaf gives its value payload: the empty byte string for
+"nil", the UTF-8 octets for "str", and the payload octets for "data". A
+read of a branch gives its child name-paths:
+
+- For client code, a read of a branch returns the child name-paths.
+- For a transcript, a reference to a branch pushes the canonical folder
+  read: a varuint count, then each child name-path as varbytes.
+
+The child of a folder read is one stored leaf, or one folder prefix one
+level under the folder, which carries the trailing separator. The
+children sit in ascending byte order. A transcript can therefore commit
+to a folder structure.
+
+```text
+<folder read> ::= <varuint count> (<varbytes child name-path>)*
+```
 
 ### [Mutation Operations](#mutation-operations)
 
-Let's assume the first entry in a provenance log includes the following
-mutation ops:
+An entry holds an ordered list of ops. There are two ops:
+
+- `Update(path, value)` puts the value of the op at the name-path `path`.
+  An update on a stored name-path replaces the stored value, and an
+  update on a missing name-path creates the value there.
+- `Delete(path)` removes the value at the name-path `path`.
+
+Each op frame opens with the varuint of the op id: the id `0` is the
+update op, and the id `1` is the delete op. The delete frame is the op
+id, the path envelope, and nothing else. The update frame appends the
+value envelope to the tag and the path: the op id, the varbytes path,
+and the varuint length and frame of the value.
+
+```text
+<update> ::= 0 <varbytes path> <varuint <value frame len>> <value frame>
+<delete> ::= 1 <varbytes path>
+```
+
+The create of a value needs no parent record: the store holds names and
+values alone, and the folders of the namespace are the prefixes of the
+stored names.
+
+The rules of the ops:
+
+1. An op MUST NOT target the root `/` or a name-path under a
+   [reserved name](#the-reserved-names).
+2. An op MUST NOT target the prefix `/ctx`, which the Context
+   implementations reserve for their names.
+3. An op on a branch name-path, whose path carries the trailing
+   separator, rejects the entry, because the store holds leaf
+   name-paths alone.
+4. An `Update` whose value decodes as a `Multikey`, and every op under
+   `/keys/`, obeys [The Keys Rule](#the-keys-rule).
+
+The ops apply in list order, and each op sees the result of the earlier
+ops of the same entry. An op that breaks a rule rejects the entry, and
+the committed state keeps its prior content.
+
+### [The Keys Rule](#the-keys-rule)
+
+The keys rule governs every update op:
+
+- An update op whose value is a `data` value whose payload decodes as a
+  `Multikey` MUST target a name-path under `/keys/`. The path `/keys`
+  itself counts as under the prefix. A `Multikey` value on any other
+  path rejects the entry, whatever codec the key carries.
+- An update op under `/keys/` MUST carry a `data` value whose payload
+  decodes as one public `Multikey`. A `nil` or `str` value under
+  `/keys/`, and a payload that decodes as no `Multikey`, reject the
+  entry.
+- A `Multikey` whose codec carries private key material rejects the
+  entry under `/keys/`. The codec table names every private key codec
+  with a priv form in its name, and no public codec carries one, so the
+  codec name decides the private form.
+- A delete op carries no value, and the keys rule binds no delete.
+
+### [The Possession Rule](#the-possession-rule)
+
+A key publication is an update op whose target sits under `/keys/` and
+whose value carries one public `Multikey`. The possession rule binds
+every key publication:
+
+1. The proofs map of the entry MUST carry the possession proof of the
+   op, at the proof name `op/<i>/possession`, where `<i>` is the op
+   index of the key publication.
+2. The possession challenge is the SHA2-256 digest, exactly 32 octets,
+   of the domain context, the varuint op index, and the entry body, in
+   that order:
+
+```text
+<possession challenge> ::= SHA2-256(
+    "provenance-log/possession-v1" <varuint op index> <entry body> )
+```
+
+3. The proving key is the key that the op publishes. The verification
+   pass runs `check_possession_verify` over the challenge, and the
+   proof binds to the one entry it names.
+
+### [The Reserved Names](#the-reserved-names)
+
+The log defines these reserved names. The store rejects every op on a
+reserved name or its subtree, and the binding list takes no binding on
+a reserved name or its subtree. Their values come from the entry.
+
+| Name | Read value |
+|------|------------|
+| `/version` | The entry version. |
+| `/vlad` | The VLAD of the log. |
+| `/prev` | The previous link. |
+| `/lipmaa` | The lipmaa link. |
+| `/seqno` | The sequence number, as the varuint of its integer. |
+| `/ops` | The ops of the entry. Each child is `/ops/<index>`, the decimal entry index of the op, so the children keep the entry order. The value of a child is the multiformats op frame of the op. |
+| `/locks` | The binding list. Each child is `/locks/<binding path>`, the name path the binding governs without its leading separator, and the value of a child is the canonical container bytes of the binding's lock. |
+| `/proofs` | The proof data of the entry, named by proof name, for example `/proofs/entry`. |
+
+These rules apply to the reserved names:
+
+1. No op can create, change, or delete a reserved name or its subtree.
+2. The prefix `/ctx` is reserved for Context names. No op can create a
+   name under `/ctx`, and the binding list takes no binding under it.
+3. The reads of the reserved folders follow the canonical folder read
+   of [The Name-Value Store](#the-name-value-store). The children of
+   `/ops` keep the entry order, and the children of every other
+   reserved folder sit in ascending order.
+
+The binding at `/` is the standing entry-authorization binding, and it
+is the only binding every binding list carries.
+
+### [Example Mutations](#example-mutations)
+
+The listings below use a readable form of the ops. A `data` value shows
+its octets as a name in angle brackets.
+
+Assume that an entry holds these ops:
 
 ```json
 "ops": [
-    { "noop": [ "/" ] },
-    { "update": [ "/name", { "str": [ "foo" ] } ] },
-    { "update": [ "/move", { "str": [ "zig" ] } ] },
-    { "delete": [ "/zig" ] },
+    { "update": [ "/app/name", { "str": [ "foo" ] } ] },
+    { "update": [ "/app/move", { "str": [ "zig" ] } ] },
 ]
 ```
 
-After validating the first entry and applying its mutations, the virtual
-key-value store contains the following:
+After the site verifies the entry and applies its ops, the store holds
+these values, together with the values of the earlier entries:
 
 ```json
 {
-    "/name": "foo",
-    "/move": "zig",
+    "/app/name": "foo",
+    "/app/move": "zig",
 }
 ```
 
-Then, assume the second entry contains the following mutation ops:
+A read of the branch `/app/` gives the array `[ "/app/move", "/app/name" ]`.
+
+Then assume that the next entry holds these ops:
 
 ```json
 "ops": [
-    { "update": [ "/name", { "str": [ "bar" ] } ] },
-    { "delete": [ "/answer" ] },
-    { "update": [ "/move", { "str": [ "zig" ] } ] },
+    { "update": [ "/app/name", { "str": [ "bar" ] } ] },
+    { "delete": [ "/app/move" ] },
 ]
 ```
 
-After validating the second entry and applying its mutations, the virtual
-key-value store contains the following:
+The first op replaces the value of `/app/name`. The second op removes
+`/app/move`. After the site applies the ops, the store holds these
+values:
 
 ```json
 {
-    "/name": "bar",
-    "/move": "zig"
+    "/app/name": "bar",
 }
 ```
 
-## [Unlock and Lock Scripts](#unlock-and-lock-scripts)
+None of these ops publishes a key, so the decision rule needs the
+possession proof of no op. The binding at `/` runs one time per entry,
+and each op target takes the collection of its target, which in this
+example holds the binding at `/` alone.
 
-Each entry contains a list of lock scripts and a single unlock script. The set
-of lock scripts define the conditions which must be met by the next entry in
-the log for it to be valid. The unlock script is the solution to one of the
-lock scripts in the previous entry. All scripts are wasm code that
-executes inside a [WACC VM][8]. When a script is executed, it is expected
-to reference data in a key-value store when executing. Along with the virtual
-key-value store built up from the op (operations) in each event, the scripts may also
-reference the fields in the event they are a part of (e.g. vlad, seqno, etc).
-Scripts can only be unlocked using data associated with their corresponding event.
-Lock scripts may reference all data in the key-value
-store as well as the data in the entry which it is a part of.
+## [Authorization](#authorization)
 
-### [Validating a Proposed Entry](#validating-a-proposed-entry)
+This section defines how the locks of the log authorize each next entry.
+The [Multi-Proof Specification][11] defines the container, and the
+[Multi-Transcript Specification][12] defines the commands. This section
+defines the provenance-log `Context` implementations, the canonical
+transcripts, and the log rules.
 
-It is critical to the security of the log that the validation of each entry be
-done following a very specific order of operations:
+### [Purposes and Families](#purposes-and-families)
 
-1. Create two empty key-value stores.
-2. Load the proposed entry fields (e.g. seqno, vlad, proof, etc) into one
-   key-value store to establish the proposed state. DO NOT apply the `ops`
-   mutations from the proposed entry.
-3. Load the unlock script from the proposed entry and execute it to initialize
-   the stack to be used in the lock script execution.
-4. Apply the mutations for each entry in the log, from the foot (first) to the
-   head (last), to the other key-value store to establish the current state of
-   the log for the lock script execution.
-5. Execute each lock script from the current entry in root to leaf order. For
-   each lock script, clone stack from step 2 and clone the key-value pair store
-   from step 3 and execute it.
-6. Check the top value on the return stack for a SUCCESS value, all other
-   values indicate a failure.
+A provenance log uses these purposes:
 
-### [Unlock and Lock Script Functions](#unlock-and-lock-script-functions)
+| Purpose | Id | Meaning |
+|---------|---:|---------|
+| `EventAuthorization` | 0 | The proof authorizes the entry as the next event of the log. |
+| `KeyPublication` | 1 | The proof shows possession of a key that the entry publishes. |
 
-The following functions are available for use in lock and unlock scripts:
+A provenance log uses these proof families:
 
-**push(<key-path>)**
-: Pushes the value associated with the key-path onto the parameter stack.
+| Family | Id | Meaning |
+|--------|---:|---------|
+| `Signature` | 0 | The proof is a [Multi-Sig][6] signature. |
+| `Mpcith` | 1 | The proof is an MPC-in-the-head proof, for a key that cannot sign, such as an ML-KEM key. |
 
-**pop()**
-: Pops the top value off of the parameter stack.
-
-**branch(<key-path>)**
-: Concatenates the branch key-path with the provided key-path to create a
-key-path argument for other functions. When used in lock scripts, the branch
-key-path is the key-path the lock script is associated with. When used in
-unlock scripts, the branch key-path is always `/`. This function fails if
-used in a lock script associated with a leaf.
-
-**check_eq(<key-path>)**
-: Compares the value associated with the key-path with the value on top of the
-parameter stack; increments the check counter if it fails. Pops one parameter
-off of the parameter stack if it succeeds.
-
-**check_preimage(<key-path>)**
-: Compares the hash associated with the key-path with the hash of the value on
-top of the parameter stack; increments the check counter if it fails. Pops
-one parameter off of the parameter stack if it succeeds. This function
-understands the [Multi-Hash][10] format and is able to generate and
-verify preimages using any hash function it supports.
-
-**check_signature(<key-path>)**
-: Verifies the digital signature and message on the parameter stack using the
-public key associated with the key-path; increments the check counter if it
-fails. Pops two parameters off of the parameter stack if it succeeds. This
-function understands the [Multi-Key][7] and [Multi-Sig][6]
-formats and is able to verify any digital signature they support.
-
-### [Unlock Scripts](#unlock-scripts)
-
-Unlock scripts are code that compiles to wasm and executed in the [WACC
-VM][8]. For historical reasons, each unlock script is a wasm module with a
-single exported function called "for_great_justice".
-
-The unlock script in a proposed new entry references the proof and the other
-entry values to provide a solution to one of the lock scripts in the current
-head entry of the provenance log. By convention, when an unlock script executes
-the key-value store has the following keys populated with the data from the
-proposed entry like so:
-
-```
-─┬─"/"
- ╰─┬─ "entry/"
-   ╰─┬─ "version"
-     ├─ "vlad"
-     ├─ "prev"
-     ├─ "lipmaa"
-     ├─ "seqno"
-     ├─ "ops"
-     ├─ "locks"
-     ├─ "unlock"
-     ╰─ "proof"
-```
-
-An example unlock script for satisfying a `check_signature` lock script looks
-like:
+The provenance-log container type is:
 
 ```rust
-#[no_mangle]
-pub fn for_great_justice() {
-    // push the serialized Entry as the message
-    push("/entry/");
-
-    // push the proof data
-    push("/entry/proof");
-}
+pub type Multiproof = multi_proof::Multiproof<Purpose, Family>;
 ```
 
-or in web assembly text:
+The purpose and the family encode as their varuint id. Any other id
+rejects at decode.
 
-```wat
-(module
-  ;; the imported _check_signature function
-  (import "wacc" "_push" (func $push (param i32 i32) (result i32)))
+### [Locks and Bindings](#locks-and-bindings)
 
-  ;; the exported "for_great_justice" function to call
-  (func $main (export "for_great_justice") (param) (result i32)
-    ;; push("/entry/")
-    i32.const 0 
-    i32.const 7
-    call $push
+A lock is a verifier `Multiproof`. Its transcript pushes the proof data
+and the public keys through references, and then it runs the checks.
 
-    ;; push("/entry/proof")
-    i32.const 7
-    i32.const 12
-    call $push 
+1. A lock MUST have the verifier role. A prover container used as a
+   lock rejects the entry.
+2. A prover never runs during verification. A prover runs only in the
+   producer, when the producer builds an entry.
+3. The proof data lives in the proofs map of the proposed entry. A lock
+   reads it through a `/proofs/` reference or a relative name.
+4. A lock comes from the log, never from proof data. The producer of
+   the next entry cannot choose the transcript that checks it.
 
-    return
-  )
+A binding pairs one name path with one lock. The binding carries the
+path that its lock governs:
 
-  ;; define the memory to store the string constants in
-  (memory (export "memory") 1)
+- A binding path is one leaf path, which governs the value at the
+  path, or one branch path with the trailing separator, which governs
+  the whole subtree under the branch.
+- The binding at the root `/` is the standing entry-authorization
+  binding. The root carries one binding, and the list of every entry
+  carries it.
+- A reserved name and its subtree take no binding, and the `/ctx`
+  prefix of the run state takes no binding. The root carries the one
+  exemption: the binding at `/` is the standing binding.
 
-  ;; string constant to pass to check_signature
-  (data (i32.const 0) "/entry/")
-  (data (i32.const 7) "/entry/proof")
-)
+The binding list of an entry is the complete binding set of the log
+after the entry:
+
+1. The list carries one binding per name path. Two bindings on one
+   path reject the entry.
+2. The list sits in ascending path order on the wire, and the decode of
+   the wire accepts only the ascending order.
+3. The list always carries the binding at `/`. A list with no binding
+   at `/` rejects the entry.
+4. The binding at `/` carries the `EventAuthorization` purpose and is a
+   grant. On the genesis entry, the binding at `/` carries the genesis
+   lock of the VLAD.
+
+A grant is a lock whose verifier transcript carries at least one
+signature, threshold, or possession check. The decision rule holds
+every collection of a run to carry a grant, because the binding at `/`
+sits in every collection.
+
+A lock carries a lock address: the multihash over the canonical
+container bytes of the lock. The default build digests with blake3, and
+the `fips` build digests with SHA2-512, each at the 64-octet digest, so
+the address multihash carries the two prefix octets and the 64-octet
+digest, 66 octets in total. The lowercase hex of the address octets is
+the address name form.
+
+### [Locks in an Entry](#locks-in-an-entry)
+
+`Entry.locks` carries the complete binding set of the log after the
+entry. The decision rule reads the locks list of the previous entry as
+the governing list of the proposed entry, so the list that an entry
+carries governs the runs of the next entry:
+
+1. The binding at `/` of the governing list runs one time per entry,
+   over the entire entry, with the proof `entry`.
+2. Every other binding of the collection of one op target runs one
+   time per target, with the proof `op/<i>/lock/<j>`, where `<i>` is
+   the op index and `<j>` is the position of the governing binding.
+3. A binding change runs under the governing bindings that its changed
+   path takes: the proof `bind/<k>/lock/<j>` for an added or replaced
+   binding of the new list, and the proof `unbind/<k>/lock/<j>` for a
+   removed binding of the previous list, where `<k>` is the index of
+   the changed binding in its list.
+4. Every key publication runs with the proof `op/<i>/possession`, as
+   [The Possession Rule](#the-possession-rule) defines.
+
+The runs sit in ascending proof-name order on the wire and in the
+verification report.
+
+### [Reference Names](#reference-names)
+
+`provenance-log` has three `Context` implementations, one for each
+validation kind. The three implementations share one interpreter:
+
+| Validation kind | Lock that runs | Context names that it binds |
+|-----------------|----------------|-----------------------------|
+| Genesis validation | the genesis lock of the VLAD | `/ctx/vlad/multisig`, `/ctx/container` |
+| Entry-authorization validation | the binding at `/` | none |
+| Binding validation | one binding of the governing list | `/ctx/entry/body`, `/ctx/proposed/<path>` |
+
+The possession proof of a key publication is not the proof data of a
+lock run: the verification pass checks it outside the transcript, per
+[The Possession Rule](#the-possession-rule). The `CheckPossessionVerify`
+instruction stays available to lock transcripts, where it counts with
+the other grant checks.
+
+Each `Context` resolves these reference names:
+
+- **A plain name-path of the store**, such as `/keys/primary`, resolves
+  against the committed state. An entry cannot replace the value that
+  authorizes it.
+- **The reserved names** `/version`, `/vlad`, `/prev`, `/lipmaa`, and
+  `/seqno` resolve to the fields of the proposed entry, and the reserved
+  folders `/ops`, `/locks`, and `/proofs` hold the ops, the binding
+  locks, and the proof data of the entry, per
+  [The Reserved Names](#the-reserved-names).
+- **`/entry`** is the proposed entry without its entry-authorization
+  proof, per [Entry](#entry).
+- **`/proofs/<name>`** is one proof data value of the proposed entry.
+- **A branch name-path** resolves to the canonical folder read of
+  [The Name-Value Store](#the-name-value-store): a varuint count, then
+  each child name-path as varbytes.
+
+The Context names resolve only in the validation kind that binds them:
+
+- **`/ctx/vlad/multisig`** is the canonical byte form of the inner
+  Multisig of the log's VLAD.
+- **`/ctx/container`** is the canonical container bytes of the genesis
+  lock, which the combined signature of the VLAD checks.
+- **`/ctx/entry/body`** is the proposed entry without its proofs map,
+  per [Entry](#entry).
+- **`/ctx/proposed/<path>`** resolves `<path>` against the proposed
+  state. A transcript reads a value of the proposed state only through
+  this explicit name.
+
+Each run also resolves these relative names, which the run binds:
+
+- **`signer`** is the key handle that the caller of a prover run
+  selects. A verifier run binds no `signer`, so a verifier reference to
+  `signer` does not resolve.
+- **`proof`** is the proof data of the run, whose name the binding
+  change or the op target of the run fixes. Only a binding run binds
+  it.
+- **`key`** is the payload of the value that the op target of the run
+  writes. Only a binding run on an op target binds it, so a
+  binding-change run binds no `key`.
+
+The committed-state rule:
+
+- A plain name-path resolves against the committed state. The proposed
+  entry cannot change the value that a plain name-path gives. An entry
+  that replaces `/keys/primary` is therefore still checked against the
+  old `/keys/primary`.
+- A `/ctx/proposed/<path>` name resolves against the proposed state. The
+  transcript of a binding run sees the values that the entry writes.
+
+Each run resolves its names in this order: the Context names, the
+relative names, the reserved names, and then the committed state.
+
+A name that does not resolve is an evaluation error. A Context name that
+the running validation kind does not bind does not resolve. It never
+resolves to empty bytes.
+
+### [Evaluation Rules](#evaluation-rules)
+
+Each provenance-log `Context` runs the instructions of its transcript in
+order, from the empty stack:
+
+1. An instruction error or a stack violation is an evaluation error.
+2. A failed plain check pushes `Failed`, increments the check count, and
+   lets the run continue.
+3. A passed plain check pushes `Success(count)` and stops the run. `count`
+   is the check count before the pass.
+4. A failed verify form is an evaluation error.
+5. A passed verify form pushes nothing. The run continues.
+6. An increment that would push the check count above 256 is an evaluation
+   error.
+
+A run returns one of two outcomes:
+
+- A verifier run returns `Verified(Option<Pass>)`. The value is
+  `Some(pass)` when the run stops with `Success(count)`, and the pass
+  carries that count. The value is `None` when the run ends without a
+  pass. A lock passes only when the value is `Some`.
+- A prover run returns `Proof(bytes)`. `bytes` is the single final value
+  on the stack.
+
+The transcript state of the run comes from public value 0 of the lock:
+the canonical varuint of the sigil of one hash function, over the domain
+`b"provenance-log/multiproof-v1"`. The `fips` mode of the build accepts
+only the sigil of SHA2-512. The sponge uses the active sponge mode of
+the build: Keccak-f1600 by default, SHAKE256 under `fips`. A proof
+verifies only in the mode that made it.
+
+A stateful key, such as a Lamport-Merkle key, advances when it signs. The
+provider persists the advanced key before it releases the signature. The
+advance stays persisted when a later instruction of the run fails.
+
+### [Build Order of an Entry](#build-order-of-an-entry)
+
+A producer builds an entry in this order:
+
+1. Stage the entry body: the version, the VLAD, the links, the sequence
+   number, the ops, and the binding list. The proofs map is empty.
+2. For each op target whose collection carries a binding other than the
+   binding at `/`, run the prover of that binding's lock on the op, and
+   store its proof data at the proof name of the run, for example
+   `op/<i>/lock/<j>`.
+3. For each key publication, run the possession prover over the
+   challenge of the op, and store its proof data at the proof name
+   `op/<i>/possession`.
+4. For each added or replaced binding of the new list, and for each
+   removed binding of the previous list, run the prover of the
+   governing lock that the change run evaluates, and store its proof
+   data at the proof name of the run, for example `bind/<k>/lock/<j>`.
+5. Run the entry-authorization prover. It absorbs `/entry`, which is the
+   whole entry except `/proofs/entry`, and stores its proof data at
+   `/proofs/entry`.
+
+The entry-authorization proof absorbs `/entry`, which holds every other
+proof of the proofs map, so it covers every proof the entry carries. The
+erasure of one proof fails the runs that absorb it.
+
+### [Canonical Prover and Verifier Pairs](#canonical-prover-and-verifier-pairs)
+
+Each canonical verifier has a canonical prover. Both are constants of
+`provenance-log`. The prover repeats the absorb and squeeze instructions
+of its verifier, and then signs. Both runs derive the same challenge,
+because both absorb the same values under the same labels.
+
+The listings use these conventions:
+
+- Public value 0 of each canonical lock is the one-octet bytes value
+  `[0x13]`, the canonical varuint of the SHA2-512 sigil. Each further
+  public value has a 1-based index. A bytes value shows its octets as a
+  string, for example `"entry"`. A reference shows its name.
+- Each squeeze pops its label and pushes a challenge of exactly 64
+  octets. No push of a length value precedes a squeeze.
+- Every `push` names one public value by its 1-based index, and shows
+  that value in the comment.
+- A verifier run stops at its first passing plain check.
+- The comment after each instruction shows the stack. The top is on the
+  right.
+
+#### [The Genesis Lock](#the-genesis-lock)
+
+The genesis lock is the lock the VLAD commits, and it authorizes the
+genesis entry. Its purpose is `EventAuthorization`, and its family is
+`Signature`. It holds two checks: the combined check of the VLAD, and
+the detached check of the genesis entry proof. Its one dynamic public
+value is the ephemeral public key bytes, so a builder function makes
+the lock of each genesis ceremony.
+
+```text
+public values:
+  0  bytes      [0x13]
+  1  reference  /ctx/vlad/multisig
+  2  reference  /ctx/container
+  3  bytes      <ephemeral public key>
+  4  reference  /proofs/entry
+  5  bytes      "entry"
+  6  reference  /entry
+  7  bytes      "sign-message"
+  8  reference  signer
+
+verifier transcript:
+  push(1)                            # [multisig]
+  push(2)                            # [multisig, container bytes]
+  push(3)                            # [multisig, container bytes, ephemeral]
+  check_combined_signature_verify    # []
+  push(4)                            # [sig]
+  push(5)                            # [sig, "entry"]
+  push(6)                            # [sig, "entry", entry bytes]
+  absorb                             # [sig]
+  push(7)                            # [sig, "sign-message"]
+  squeeze                            # [sig, ch]
+  push(3)                            # [sig, ch, ephemeral]
+  check_detached_signature           # [Success(0) or Failed]
 ```
 
-In the example given above, the unlock script pushes the value associated with
-the `"/entry/"` key-path which is the compact serialized form of the proposed
-entry with a NULL `"/entry/proof"` value. In essence, the value associated with
-`"/entry/"` is the serialized entry object that was digitally signed; it is the
-message associated with the digital signature associated with the
-`"/entry/proof"` key-path. NOTE: this assumes a detached signature but it is
-also possible to use a combined signature that contains the signed data,
-eliminating the need to push the `"/entry/"` value however this unnecessarily
-duplicates data.
+1. `check_combined_signature_verify` checks the inner Multisig of the
+   VLAD over the canonical container bytes of the genesis lock, by the
+   ephemeral public key. A pass stops the run with `Success(0)`.
+2. `check_detached_signature` checks the genesis entry proof
+   `/proofs/entry` over the challenge, by the same ephemeral public
+   key. A pass stops the run with `Success(1)`.
+3. The two checks cover the two leaves of the ephemeral two-leaf key:
+   the genesis ceremony signs the combined message with leaf 0, and the
+   genesis entry proof with leaf 1. A genesis entry passes when the
+   first check passes, and ends with `Verified(None)` when both checks
+   fail.
 
-### [Lock Scripts](#lock-scripts)
+The prover transcript of the same container repeats the absorb and the
+squeeze, and signs with the handle that `signer` names:
 
-Lock scripts are code that compiles to wasm and executed in the [WACC
-VM][8]. For historical reasons, each lock script is a wasm module with
-a single exported function called "move_every_zig".
-
-Every entry has a list of key-paths and the associated lock scripts that are
-used to validate events with mutations to those parts of the key-value pair
-store. Below is an example of what the list of lock scripts looks like:
-
-```json
-"locks": [
-  [ "/", "<root lock script>" ],
-  [ "/delegated/mike/", "<mike lock script>"],
-  [ "/delegated/walker/", "<walker lock script>"],
-  [ "/delegated/dave/", "<dave lock script>"],
-]
+```text
+  push(5)                            # ["entry"]
+  push(6)                            # ["entry", entry bytes]
+  absorb                             # []
+  push(7)                            # ["sign-message"]
+  squeeze                            # [ch]
+  push(8)                            # [ch, ephemeral handle]
+  sign                               # [sig]
 ```
 
-The [WACC VM][8] execution environment exposes a number of cryptographic
-functions to lock and unlock scripts outlined above. To ensure maximum safety,
-no lock script has direct access to any of the data in events or the key-value
-pair store. Instead, the functions take key-paths as references to data as the
-parameters to functions. You've already seen in the examples above how the
-`push` function takes a key-path as its argument and the associated value is
-pushed onto the parameter stack.
+#### [The Standing Entry-Authorization Lock](#the-standing-entry-authorization-lock)
 
-Each lock script has a key-path that it governs and there may be multiple lock
-scripts for each key-path that get executed in the order in which they are
-listed in the log event's lock scripts list. If a branch contains
-branches/leaves that do not have a lock script associated with them then the
-parent branch lock script also governs them and validates any subsequent events
-that mutate those parts of the key-value store.
+The genesis entry installs the standing entry-authorization lock as the
+binding at `/`. It authorizes every entry after the genesis until an
+entry replaces the binding at `/`. Its purpose is `EventAuthorization`,
+and its family is `Signature`. It holds two checks: the recovery check,
+and the primary check.
 
-When a lock script is executed the "context" key-path that is available to the
-`branch` function is the longest common key-path in the set of mutation `op`
-values in the proposed event.
+```text
+public values:
+  0  bytes      [0x13]
+  1  reference  /proofs/entry
+  2  bytes      "entry"
+  3  reference  /entry
+  4  bytes      "sign-message"
+  5  reference  /keys/recovery
+  6  reference  /keys/primary
+  7  reference  signer
 
-#### Calculating the Context Key-Path
-
-As an example let us assume the proposed event has the following `op` entries:
-
-```json
-"ops": [
-    { "update": [ "/forks/001/foo", { "str": [ "bar" ] } ] },
-    { "update": [ "/forks/001/move", { "str": [ "zig" ] } ] },
-]
+verifier transcript:
+  push(1)                            # [sig]
+  push(2)                            # [sig, "entry"]
+  push(3)                            # [sig, "entry", entry bytes]
+  absorb                             # [sig]
+  push(4)                            # [sig, "sign-message"]
+  squeeze                            # [sig, ch]
+  over                               # [sig, ch, sig]
+  over                               # [sig, ch, sig, ch]
+  push(5)                            # [sig, ch, sig, ch, recovery bytes]
+  check_detached_signature           # [sig, ch, Success(0)] on a pass,
+                                     # [sig, ch, Failed] on a fail
+  pop                                # [sig, ch]
+  push(6)                            # [sig, ch, primary bytes]
+  check_detached_signature           # [Success(1)] on a pass, or [Failed]
 ```
 
-The "context" key-path is the longest common *branch* key-path in the set of
-`op` key-paths. In the example above, the longest common branch key-path is
-`"/forks/001/"` so in any lock script that runs to validate this entry, the
-`branch` function would concatenate `"/forks/001/"` with the key-path passed
-in. For instance, a call to `branch("foo")` would result in the construction of
-the `"/forks/001/foo"` key-path.
+1. A proof under the recovery threshold key passes the first check. The
+   run stops with `Success(0)`.
+2. A recovery check fails. The run pops `Failed`, pushes the primary
+   key bytes, and a proof under the primary key passes the second
+   check with `Success(1)`.
+3. A proof under neither key fails both checks. The run ends with
+   `Verified(None)`, and the lock does not pass.
 
-Now, let us assume the set of mutation `op` values in the proposed event is
-the following:
+`/keys/recovery` and `/keys/primary` are plain name-paths, so they resolve
+against the committed state. An entry that writes a new primary key is
+checked against the old one. The entry-authorization run of an entry that
+changes the binding at `/` runs the old binding, so a new binding cannot
+approve its own installation.
 
-```json
-"ops": [
-    { "update": [ "/forks/001/foo", { "str": [ "bar" ] } ] },
-    { "noop": [ "/forks/" ] },
-    { "update": [ "/forks/001/move", { "str": [ "zig" ] } ] },
-]
+The prover transcript of the same container repeats the absorb and the
+squeeze, and signs with the handle that `signer` names. The producer
+selects that handle: the primary key, or the recovery threshold key.
+
+```text
+  push(2)                            # ["entry"]
+  push(3)                            # ["entry", entry bytes]
+  absorb                             # []
+  push(4)                            # ["sign-message"]
+  squeeze                            # [ch]
+  push(7)                            # [ch, event-signer handle]
+  sign                               # [sig]
 ```
 
-The longest common branch key-path is `"/forks/"` because of the `noop`
-mutation value. This demonstrates the use of the `noop` to "scope" the context
-of the proposed events and affect the context key-path for the lock script
-execution. NOTE: the `noop` operation is only useful for making the context
-key-path closer to the root `"/"` key-path and cannot make it longer. This
-effectively elevates the level of proof required to make the proposed event
-valid assuming that the closer to the root key-path the context gets, the
-closer to the owner—and thus less delegated—the proof capabilities get.
+#### [The Key-Publication Lock](#the-key-publication-lock)
 
-#### [Lock Script Execution Order](#lock-script-execution-order)
+The key-publication lock checks a detached signature by one published
+key. A binding on a name-path under `/keys/` carries it. Its purpose is
+`KeyPublication`, and its family is `Signature`. It holds one check.
+The binding run binds the relative names `proof` and `key`: the proof
+data of the run, and the value that the op target writes.
 
-Here is another example to clarify which lock scripts get executed and in
-which order. Assume you have a key-path structure like the following:
+```text
+public values:
+  0  bytes      [0x13]
+  1  reference  proof
+  2  bytes      "entry"
+  3  reference  /ctx/entry/body
+  4  bytes      "key"
+  5  reference  key
+  6  bytes      "sign-message"
+  7  reference  signer
 
-```
-─┬─ "/"
- ╰─┬─ "tpubkey"
-   ├─ "pubkey"
-   ├─ "hash"
-   ╰─┬─ "delegated/"
-     ├─┬─ "mike/"
-     │ ╰─── "endpoint"
-     ├─┬─ "walker/"
-     │ ╰─── "peerid"
-     ╰─┬─  "dave/"
-       ╰─── "endpoint"
-```
-
-And also assume the current entry has the following list of lock scripts
-associated with each key-path:
-
-```json
-[
-  [ "/", "<root lock script>" ],
-  [ "/delegated/mike/", "<mike lock script>"],
-  [ "/delegated/walker/", "<walker lock script>"],
-  [ "/delegated/dave/", "<dave lock script>"],
-]
+verifier transcript:
+  push(1)                            # [sig]
+  push(2)                            # [sig, "entry"]
+  push(3)                            # [sig, "entry", body bytes]
+  absorb                             # [sig]
+  push(4)                            # [sig, "key"]
+  push(5)                            # [sig, "key", key bytes]
+  absorb                             # [sig]
+  push(6)                            # [sig, "sign-message"]
+  squeeze                            # [sig, ch]
+  push(5)                            # [sig, ch, key bytes]
+  check_detached_signature           # [Success(0)] or [Failed]
 ```
 
-If a proposed entry only contains an `op` to `update("/foo")` then the only
-lock script that gets executed is the one associated with the `"/"` key-path
-because `"/foo"` is in the `"/"` branch. The context key-path in that case is
-just `"/"` because that is the longest common key-path in the `op` set.
+A pass stops the run with `Success(0)`. A fail pushes `Failed` and ends
+the run, so `Verified(None)` and the lock does not pass.
 
-If the proposed entry only contains an `op` to
-`update("/delegated/mike/endpoint")` then the lock script for `"/"` runs, and if
-it fails then the lock script for `"/delegated/mike/"` runs because
-`"/delegated/mike/endpoint"` is in the `"/delegated/mike/"` branch. In both cases
-the context key-path is `"/delegated/mike/"` since that is the longest common
-branch key-path in the `op` set.
+The canonical pairs are constants of the build, so the binding that
+points at a published key carries the lock whose checks match the key
+suite. The MPC-in-the-head suites stay unimplemented in this release,
+and the listings above show the `Signature` family.
 
-Lock scripts associated with branches closer to the root branch execute first
-and if they succeed, no further lock scripts are executed. This allows lock
-scripts closer to the root branch to override the lock scripts closer to the
-leaves; as it should be. If the provenance log owner wishes to override an
-update made to a delegated branch/leaf, their proof takes precedence as long as
-it causes a lock script closer to the root branch to succeed. So in this
-example, the proposed next entry with proof that satisfies the `"/"` branch
-lock script will take precedence over a proposed next entry with a proof that
-only satisfies the `"/delegated/mike/"` lock script.
+The prover transcript of the same container repeats the two absorptions
+and the squeeze, and signs with the handle of the published key:
 
-#### [Example Lock Script](#example-lock-script)
-
-Assume that applying the mutation ops from foot (i.e. first event) to head
-(i.e. most recent) creates the following key-value store state:
-
-```
-─┬─ "/"
- ╰─── "pubkey"
+```text
+  push(2)                            # ["entry"]
+  push(3)                            # ["entry", body bytes]
+  absorb                             # []
+  push(4)                            # ["key"]
+  push(5)                            # ["key", key bytes]
+  absorb                             # []
+  push(6)                            # ["sign-message"]
+  squeeze                            # [ch]
+  push(7)                            # [ch, published key handle]
+  sign                               # [sig]
 ```
 
-A lock script may reference the value of the public key like so:
+#### [Lock Rules](#lock-rules)
 
-```rust
-#[no_mangle]
-pub fn move_every_zig() -> bool {
-    // check the signature using the data on the stack and the pubkey
-    check_signature("/pubkey")
-}
+`provenance-log` enforces these rules on every lock, at the binding
+list and at the acceptance gate:
+
+1. A lock MUST be a verifier container. A prover container used as a
+   lock rejects the entry.
+2. The binding at `/` MUST carry the `EventAuthorization` purpose and a
+   grant. A grant is a lock whose verifier transcript carries at least
+   one check of the tags 12, 13, 14, 15, 26, 27, and 30: the two
+   combined checks, the two detached checks, the two threshold checks,
+   and the possession check.
+3. Every binding of every collection MUST be a grant. The binding at
+   `/` sits in every collection, so rule 2 alone does not bind the
+   other bindings of a collection.
+4. On the genesis entry, the binding at `/` MUST bind the genesis lock
+   of the VLAD: the lock address that the binding carries MUST be the
+   address of the container bytes the VLAD commits to.
+5. The removal of the binding at `/` rejects the entry, and a
+   replacement follows rule 2.
+6. A prover never runs during verification.
+
+### [Verification of an Entry](#verification-of-an-entry)
+
+A site verifies one proposed entry against one committed state and one
+governing binding list, which is the binding list of the previous
+entry. The site builds the committed state by applying the ops of each
+accepted entry, from the foot to the head. It builds the proposed state
+from a copy of the committed state and the ops of the proposed entry.
+Then it verifies the proposed entry in this order:
+
+1. **Decode the entry.** The entry carries the wire version `6`, the
+   CID links, the VLAD, the op frames, the binding list in ascending
+   path order, and the proof data. A decode rejection rejects the
+   entry.
+2. **Run the acceptance gate.** The gate applies the entry ops to a
+   copy of the committed state, applies [The Keys Rule](#the-keys-rule)
+   and [The Possession Rule](#the-possession-rule), resolves the runs
+   of the decision rule, and holds the binding list to [Lock
+   Rules](#lock-rules). It applies the exact-proofs rule: the proofs
+   map of the entry holds exactly the proof names the runs require. An
+   extra proof and a missing proof both reject the entry.
+3. **Run the entry-authorization run.** The binding at `/` of the
+   governing list runs over the entire entry, with the proof `entry`.
+   The run MUST return `Verified(Some(pass))`. For a genesis entry,
+   genesis validation runs the genesis lock of the VLAD instead, and
+   it runs the genesis context, whose names [Reference
+   Names](#reference-names) lists.
+4. **Run the possession checks.** For each key publication of the
+   entry, in entry order, the pass checks the possession proof over
+   the challenge of the op. A rejected possession proof rejects the
+   entry.
+5. **Run the op and binding runs.** Every other binding of every
+   collection runs over its op target or its binding change, in the
+   ascending proof-name order. Every run MUST return
+   `Verified(Some(pass))`; a run that ends without a pass rejects the
+   entry.
+
+Each run evaluates as a verifier over an empty stack, with a fresh
+sponge and a check count of zero. One provider serves the runs, and the
+one-time ledger of [One-Time Leaf Rules](#one-time-leaf-rules) threads
+across them: a leaf position that one run consumed rejects every later
+run of the same entry. The order of the runs does not change the
+decision: every run reads the committed state, the proposed state, and
+the governing bindings, whose contents the schedule cannot change. A
+failure at any step rejects the entry, and the site commits the entry
+only after every step passes, takes its binding list as the next
+governing list, and takes its state as the next committed state.
+
+### [Resolving Competing Entries](#resolving-competing-entries)
+
+Two or more proposed entries compete when they carry the same sequence
+number, the same previous-entry link, and the same lipmaa link. At most
+one of them becomes the next entry of the log. The competition resolves to
+exactly one winner. `provenance-log` owns this rule.
+
+**The winning run.** For each competitor that passed every step of
+[Verification of an Entry](#verification-of-an-entry), the winning run is
+its entry-authorization run. Each competitor carries exactly one
+entry-authorization run, so each competitor has exactly one winning run.
+
+**The ladder.** Over the fully valid competitors, in order:
+
+1. The entry whose entry-authorization run has the lowest check count wins.
+2. Competitors with equal check counts resolve by the proof class of the
+   provider registry. A `threshold` class proof wins over a
+   `single-signer` class proof.
+3. Competitors of equal proof class resolve by the public key that the
+   passed check used. The entry with the canonically lower public key
+   wins. No rung compares the entry content or a content identifier.
+4. Competitors with the same public key resolve by the one-time leaf
+   position. The entry whose proof used the later leaf wins. A leaf reuse
+   rejects at validation, before the ladder runs.
+
+The earlier rung that compared the distance of a key path to the root `/`
+is removed. Each entry-authorization run runs at the binding at `/`, so
+that rung cannot separate competitors.
+
+The ladder terminates for every input. Each rung either separates the
+competitors or falls through to the next rung. A competitor cannot use the
+proof of another competitor. Each proof absorbs `/entry` or
+`/ctx/entry/body`, so it verifies only for one entry. Two competitors with the same body and
+the same proofs are the same entry. The ladder therefore always ends with
+exactly one winner. The winner enters the log through the normal append
+path, and every loser is a rejected proposal.
+
+**Recovery-first priority.** The standing entry-authorization lock checks
+the recovery threshold key first. A threshold recovery proof therefore
+gets `Success(0)`, and a primary-key proof gets `Success(1)`. Rung 1
+selects the lower count. Assume that an attacker steals the primary key
+and publishes an entry at sequence number `n`. The recovery key holders
+make a competing entry at sequence number `n` with a threshold proof. That
+entry wins, and the entry of the attacker is rejected. The recovery entry
+can then rotate `/keys/primary` to a new key.
+
+### [The Canonical Genesis Construction](#the-canonical-genesis-construction)
+
+The canonical genesis construction is the ceremony that makes the first
+entry of a log. The ceremony publishes all its outputs as one unit. An
+aborted ceremony publishes nothing.
+
+1. Make the standing keys of the log: the primary key pair, and the
+   recovery t-of-n Lamport threshold share set. The shares are real
+   material in the possession of the holders.
+2. Make the ephemeral depth-1 Lamport-Merkle key pair. It has two leaves,
+   leaf 0 and leaf 1, and it signs exactly two signatures.
+3. Make the genesis lock of [The Genesis Lock](#the-genesis-lock) with the
+   ephemeral public key as its bytes value.
+4. Sign the canonical bytes of the genesis lock container with leaf 0, as
+   a combined signature. The inner Multisig of the VLAD carries that
+   signature over the container bytes, and `vlad.message()` is the genesis
+   lock.
+5. Stage the genesis entry body:
+   - the VLAD
+   - the sequence number `0` and the null previous and lipmaa links
+   - op `0`, the `Update` of `/keys/primary` that publishes the primary
+     `Multikey` bytes, and op `1`, the `Update` of `/keys/recovery` that
+     publishes the recovery `Multikey` bytes
+   - the binding list whose single binding is the binding at `/` to the
+     genesis lock. The ceremony binds no other lock.
+   - an empty proofs map
+6. Run the possession prover of each published key: leaf 0 of the key
+   signs the challenge that the entry body and the op index derive.
+   Store the proofs at `op/0/possession` and `op/1/possession`. The
+   proofs leave the leaf-1 states of the two standing keys, and the
+   ceremony publishes those states as the first successors of the keys.
+7. Run the genesis prover transcript. Its `sign` uses leaf 1 of the
+   ephemeral key and stores the proof at `/proofs/entry`. The proofs map
+   of the entry holds exactly three proofs: `entry`,
+   `op/0/possession`, and `op/1/possession`.
+8. Zeroize the ephemeral secret after the second signature. The secret is
+   never persisted, and no ephemeral successor leaves the ceremony.
+9. Validate the entry through [Verification of an
+   Entry](#verification-of-an-entry), with the genesis lock of the VLAD
+   as the authorization of the genesis entry.
+10. Publish the VLAD, the genesis lock, and the genesis entry with its
+    proofs as one unit.
+
+The genesis is the trust root of the log. A fresh site has no out-of-band
+method to detect a competing genesis. Two ceremonies for the same human
+identity make two valid logs. Trust-on-first-use is therefore the
+admission rule of a fresh site. The site pins the genesis entry, the VLAD,
+and the genesis lock at first contact. It rejects every entry whose chain
+does not reach the pinned genesis.
+
+The ceremony window is the interval between step 2 and step 10. The
+ephemeral secret exists only inside this window. An attacker with read
+access to the host during the window can learn the secret and make a
+competing genesis. The window closes at publication, and the published set
+holds no secret material.
+
+### [One-Time Leaf Rules](#one-time-leaf-rules)
+
+A one-time key, such as a Lamport-Merkle key or a Lamport threshold share,
+consumes one leaf for each signature. The provider enforces these rules:
+
+1. **Distinct leaves in one run.** Two checks in one run cannot use the
+   same leaf. In the genesis lock, the detached signature MUST NOT use the
+   leaf of the VLAD.
+2. **No reuse.** The provider records each consumed leaf index for each
+   key. A signature with a recorded leaf index rejects the entry. The site
+   persists this record.
+3. **Persist before release.** The producer's provider persists the
+   advanced key before it releases a signature. A crash after the release
+   therefore cannot cause a leaf reuse.
+
+The leaf budget follows from these rules. Each published key pays for
+its own possession proof. A rotation entry publishes the successor key
+and the possession proof of the successor key.
+
+### [Delegation](#delegation)
+
+The owner of a log can delegate write access through the binding at
+`/`. The owner appends an entry with two kinds of changes:
+
+1. An `Update` op that publishes the key of the delegate under `/keys/`,
+   for example `/keys/mike`. The op is a key publication, so the entry
+   carries the possession proof `op/<i>/possession` of the delegate key.
+2. A binding change at `/` that replaces the binding at `/` with a
+   delegating entry-authorization lock. The change run evaluates the
+   governing binding at `/`, and the owner signs the proof data of the
+   run, named `bind/0/lock/0`.
+
+The delegating lock keeps the two standing checks first. It adds the
+`over over` pair after the `pop` that follows a failed recovery check,
+so the signature and the challenge stay on the stack through the check
+of `/keys/primary`. After the primary check, the transcript runs `pop`,
+pushes the reference `/keys/mike`, and runs a third
+`check_detached_signature`:
+
+```text
+public values:
+  0  bytes      [0x13]
+  1  reference  /proofs/entry
+  2  bytes      "entry"
+  3  reference  /entry
+  4  bytes      "sign-message"
+  5  reference  /keys/recovery
+  6  reference  /keys/primary
+  7  reference  /keys/mike
+
+verifier transcript:
+  push(1)                            # [sig]
+  push(2)                            # [sig, "entry"]
+  push(3)                            # [sig, "entry", entry bytes]
+  absorb                             # [sig]
+  push(4)                            # [sig, "sign-message"]
+  squeeze                            # [sig, ch]
+  over over push(5)                  # [sig, ch, sig, ch, recovery bytes]
+  check_detached_signature           # [sig, ch, Success(0)], or
+                                     # [sig, ch, Failed]
+  pop                                # [sig, ch]
+  over over push(6)                  # [sig, ch, sig, ch, primary bytes]
+  check_detached_signature           # [sig, ch, Success(1)], or
+                                     # [sig, ch, Failed]
+  pop push(7)                        # [sig, ch, delegate bytes]
+  check_detached_signature           # [Success(2)], or [Failed]
 ```
 
-or in web assembly text:
+Each extra check raises the check count of the pass:
 
-```wat
-(module
-  ;; the imported _check_signature function
-  (import "wacc" "_check_signature" (func $check_signature (param i32 i32) (result i32)))
+- A recovery proof passes with `Success(0)`.
+- A primary-key proof passes with `Success(1)`.
+- A delegate proof passes with `Success(2)`.
 
-  ;; the exported "move_every_zig" function to call
-  (func $main (export "move_every_zig") (param) (result i32)
-    i32.const 0 
-    i32.const 7 
-    call $check_signature 
-    return
-  )
+The owner therefore keeps the higher priority. An owner entry wins over
+a competing delegate entry at the same sequence number. The governing
+binding at `/` checks the entry that installs the delegating lock. The
+owner removes the delegation with a later binding change at `/` that
+binds a lock without the delegate check.
 
-  ;; define the memory to store the string constants in
-  (memory (export "memory") 1)
+A passed delegate check authorizes the whole entry. The delegate can
+therefore write any op that the entry-authorization lock covers. The
+owner limits a delegate through the priority order and through
+revocation.
 
-  ;; string constant to pass to check_signature
-  (data (i32.const 0) "/pubkey")
-)
-```
+### [Forced Recovery Using Priority](#forced-recovery-using-priority)
 
-Since lock scripts are associated with a key-path which specifies when/if it is
-executed, the above lock script will always reference the public key associated
-with the `"/pubkey"` key-path regardless of which key-path it is associated
-with because it uses an absolute key-path. The above lock script could also be
-rewritten to the following:
+The priority order puts the hardest-to-attack checks first. Today, the most
+secure kind of check is a threshold proof that several independent people
+or services make together. A threshold Lamport signature is an example of
+such a proof, and it resists quantum attack. The standing
+entry-authorization lock checks the recovery threshold key first.
 
-```rust
-#[no_mangle]
-pub fn move_every_zig() -> bool {
-    // check the signature using the pubkey in the branch context 
-    check_signature(branch("pubkey"))
-}
-```
+Assume that an attacker gets the primary key and makes a new entry. The
+owner then asks friends, or a threshold recovery service, to make a
+threshold signature over a competing entry at the same sequence number.
+The recovery proof gets `Success(0)`, and the attacker's proof gets
+`Success(1)`. The competing entry therefore wins by [Resolving Competing
+Entries](#resolving-competing-entries). It can rotate the compromised key,
+mark it as revoked, and publish a new primary key. The chain of trust of
+the log does not break.
 
-This lock script could be associated with the `"/"` key-path or any other
-key-path such as `"/foo/"`. In the latter case, the call to `check_signature`
-would be passed the key-path `/foo/pubkey`. This is handy for use in delegation
-which is explained further down in this document.
+This recovery is a digital "social recovery". Your friends make the
+threshold signature together, and you get back control over your log.
+Many real-world cases can use it:
 
-The lock script above executes the `check_signature` function passing it the
-key-path referencing the public key to use. The function first peeks at the
-value on top of the stack to see if there is a [Multi-Sig][6] encoded
-digital signature on the top of the stack and checks that it is the same kind
-of signature as the public key. If those match, then the function expects the
-stack to have the digital signature on top with the message just below that. It
-checks the signature, and if it is valid, it pops both the signature and
-message off of the parameter stack and it pushes the `SUCCESS` marker onto the
-return stack.
+- a board that controls the identity log of a corporation
+- heirs who work with the counsel of a deceased person to take over the
+  logs of that person
+- parents who co-sign with their minor children to update the log of a
+  child
 
-Lock scripts may themselves have multiple checks that are combined with logical
-"and" and "or" operations. In those cases, precedence is established by the
-"check counter". The check counter starts at zero and is incremented every time
-a `check_*` function is called and fails. When two competing proposed entries
-satisfy the same lock script, the one with the _lowest_ check counter value
-takes precedence.
-
-Below is an example of the use of "and" and "or" predicates to construct a lock
-script that enforces the proposed entry proof is either a valid threshold
-signature or pubkey signature or preimage proof.
-
-```rust
-#[no_mangle]
-pub fn move_every_zig() -> bool {
-    // then check a possible threshold sig...
-    check_signature("/tpubkey") ||   // check_count++
-    // then check a possible pubkey sig...
-    check_signature("/pubkey") || // check_count++
-    // then the pre-image proof...
-    check_preimage("/hash")
-}
-```
-
-Here, there are three `check_*` function calls. To enforce precedence in the
-checks, every time a `check_*` function is executed and it fails the check
-counter is incremented in the WACC VM. If the lock script succeeds, the check
-counter value is pushed onto the stack as the payload of the
-`SUCCESS(check_counter)` marker.
-
-Because logical operations in Rust short circuit, in the example lock script
-above, the only time the `check_preimage` function will execute is if the
-`check_signature("/pubkey")` fails. The only time the
-`check_signature("/pubkey")` function will execute is if the
-`check_signature("/tpubkey")` function fails. If either `check_signature`
-functions fail, their only side effect is to increment the check counter. Then
-if the `check_preimage` succeeds, the marker left on the stack will be
-`SUCCESS(2)`. If the `check_signature("/pubkey")` succeeds, the marker left on
-the stack will be `SUCCESS(1)`. If the `check_signature("/tpubkey")` succeeds,
-the marker left on the stack will be `SUCCESS(0)`. If there are two competing
-entries and one provides a valid signature and the other provides a valid
-preimage, the one with the valid signature takes precedence over the one with
-the valid preimage because the check counter is lower for the entry with the
-valid signature.
-
-In the case where competing entries satisfy the same lock script with the same
-check count, the entry with the context key-path closest to the `"/"` branch
-takes precedence. The solution for resolving a tie is for entry creators to
-generate proof with a lower check count or proof that satisfies a lock script
-with higher precedence. Single clause lock scripts are a bad idea for this
-reason; they leave the door open for unresolvable ties in precedence.
-
-#### [Delegation](#delegation)
-
-The lock script mechanism is designed to support delegation. By adding lock
-scripts associated with branches/leaves that can be satisfied by proofs
-generated by 3rd parties, the owner of a log is delegating the management of
-those branches/leaves to those people/services. The precedence and check
-counter mechanism is designed to resolve any conflicts between competing
-entries, giving a hierarchy of who can override whom when updating a log.
-
-In the example from above, let us assume we have the following:
-
-```
-─┬─ "/"
- ╰─┬─ "tpubkey"
-   ├─ "pubkey"
-   ├─ "hash"
-   ╰─┬─ "delegated/"
-     ├─┬─ "mike/"
-     │ ├─── "pubkey"
-     │ ╰─── "endpoint"
-     ╰─┬─ "walker/"
-       ├─── "pubkey"
-       ╰─── "peerid"
-
-```
-
-And also assume the current entry has the following list of lock scripts
-associated with each key-path:
-
-```json
-[
-  [ "/", "<root lock script>" ],
-  [ "/delegated/", "<delegation lock script>"],
-]
-```
-
-Taking advantage of the `branch` function, we only need a single lock script to
-govern all of the `"/delegated/"` branch:
-
-```rust
-#[no_mangle]
-fn lock() -> bool {
-    check_signature(branch("pubkey"))
-}
-```
-
-If Mike wished to update the value associated with the
-`"/delegated/mike/endpoint"`, he would create a new Entry with a single `op`:
-
-```json
-"ops": [
-    { "update": [ "/delegated/mike/endpoint", { "str": [ "https://cryptid.tech" ] } ] },
-]
-```
-
-When validating his proposed entry for my log, first the `"/"` lock script
-would run with the branch context of `"/"` and it would fail because Mike does
-not possess the capability of creating proof (e.g. a digital signature) over
-his entry that validates with the `"/"` lock script. After that fails, the lock
-script for the `"/delegated/"` branch executes with the `"/delegated/mike/"`
-branch context. If Mike's proposed entry is digitally signed with the secret
-key that is associated with the public key value stored under
-`"/delegated/mike/pubkey"` then the entry validates and is accepted.
-
-If Walker wanted to update the value associated with
-`"/delegated/walker/peerid"` then he would also create a new proposed event and
-digitally sign it with the key pair associated with the public key stored under
-`"/delegate/walker/pubkey"` and the same `"/delegated/"` lock script works for
-him because the context branch for validating his event is
-`"/delegated/walker/"`.
-
-#### [Forced recovery using precedence](#forced-recovery-using-precedence)
-
-The purpose of the precedence is to create lock scripts with the hardest to
-hack and most secure checks as the top precedences with less secure checks
-having lower precedence. Today, the most secure kind of check is a threshold
-signature generated through the cooperation of multiple independent
-people/services using a quantum-resistant one-time signature schemes such as a
-threshold Lamport signature. If the lock scripts have a threshold check that
-takes precedence over a public key signature that in turn takes precedence over
-a preimage check, then if a password (i.e. preimage) is compromised and the
-attacker creates a new entry using a preimage proof, the rightful owner of the
-log can then create a competing entry with the same sequence number using a
-signature proof. The log "protocol" demands that the higher precedence entry
-to be chosen as the next valid entry and not the one created by the attacker
-who guessed your password.
-
-Most importantly, if a public key pair is compromised and an attacker attempts
-a takeover by creating an entry using a signature proof, the rightful owner can
-then contact their friends—or a threshold recovery service—and have them create
-a threshold signature over a new entry that takes precedence over the
-attacker's entry. The new entry with the threshold signature can then contain a
-key rotation and key revocation mutation for the virtual key-value store
-marking the compromised key as revoked as well as establishing a new valid
-public keypair all without breaking the chain of trust in the log.
-
-You can think of this recovery scenario as a digital "social recovery" where
-your friends collaborate to generate the threshold signature to recover your
-control over your log. This can be applied in a number of real-world scenarios
-such as board control over a corporation's identity log, heirs collaborating
-with the deceased's counsel to take over the deceased's logs, or even parents
-co-signing with their minor children to update the children's log for some
-reason.
-
-One especially useful application is empowering maintainers of a Git repository
-with full identity and access management (IAM) capabilities. By requiring that
-the `"/"` branch lock script have a `check_signature("/maintainers")` threshold
-signature check as the highest precedence, then the threshold group associated
-with the "maintainers" threshold public key has full control over every
-key-value pair in the provenance log. Maintainers can force rotate to a new
-signing key for a contributor to recover to a known-good key. They can also
-force rotate a contributor's signing key to NULL and remove their ability to
-contribute to the repository. They can delegate branches and leaves in
-contributors' provenance logs to enable a repository-wide service to update the
-contributors' logs as needed. In short, a design like this gives the
-maintainers of the repository full control over the IAM for contributors to the
-repository all without a centralized server/service such as Github or Gitlab.
+One useful application is identity and access management (IAM) for the
+maintainers of a Git repository. Each contributor log uses the
+`maintainers` threshold key as its `/keys/recovery` value. The maintainers
+then have full control over the whole store of the log. They can rotate
+the signing key of a contributor to a known-good key, which removes the
+ability of the old key holder to commit. This design
+needs no central server or service such as Github or Gitlab.
 
 ## [Forking Provenance Logs](#forking-provenance-logs)
 
-It is possible to fork provenance logs by into any number of child logs. Child
-logs always start with an entry that has a sequence number of `0` and a prev
-CID that points at the entry in the parent log from which the child log is
-forked. The lock script in the parent log entry is used as the lock script to
-validate the first entry in the child log. By convention, along with the prev
-CID pointing to the parent, the first entry in the child log must also contain
-a mutation `op` that updates the VLAD of the parent to the `"/parent/"`
-key-path. The parent VLAD is useful for when the parent log moves from one
-content addressable storage to another. As long as a VLAD to CID mapping record
-exists somewhere, then the CID can be resolved to the correct entry in the
-parent log.
+A provenance log can fork into any number of child logs. The fork model has
+these rules:
 
-### [Example Forking Using Delegation](#example-forking-using-delegation)
+1. A child log has its own VLAD and its own genesis lock. It follows [The
+   Canonical Genesis Construction](#the-canonical-genesis-construction).
+   Its first entry has the sequence number `0`.
+2. The parent log records the child in the store, for example under
+   `/forks/child1/`. The value `/forks/child1/vlad` holds the child VLAD
+   bytes, as one data value.
+3. The child log records the parent VLAD in the value `/parent`, as one
+   data value. A VLAD carries no `Multikey`, so [The Keys
+   Rule](#the-keys-rule) binds neither record.
+4. No previous link crosses logs. The child genesis carries the null
+   previous link.
 
-Typically, the parent log maintains information about its child forks under the
-`"/forks/"` branch. Using the delegation and branch mechanisms, it is trivial
-to manage forking using a separate lock script assigned to the `"/forks/"`
-key-path:
+The parent VLAD is useful when the parent log moves from one content
+addressable storage to another. A record can map the parent VLAD to the
+entry addresses of the parent log. When that record exists, an entry
+address resolves to the correct entry in the parent log.
 
-```rust
-#[no_mangle]
-pub fn move_every_zig() -> bool {
-    // forking the parent be done by whomever can sign with "/forks/pubkey"
-    check_signature(branch("pubkey")) ||
+### [Example Fork](#example-fork)
 
-    // check the validity of the first entry of the child log 
-    (check_eq(branch("vlad")) && check_signature(branch("pubkey")))
-}
-```
+The `<child>` name is arbitrary. This example uses `child1`. The process of
+forking a provenance log takes two steps:
 
-The process of forking a provenance log takes two steps. The first step is
-recording the information about the child log in the parent log and the
-second step is publishing the child log. By convention, each child log's
-information is stored under its own branch under `"/forks/"`. The child's
-branch name is arbitrary but, again by convention, under its branch there is a
-`"vlad"` leaf with the child's VLAD, a `"pubkey"` leaf with the child's first
-advertised pubkey that was also used to sign its first entry and the CID in its
-VLAD.
+1. Record the child in the parent log. The parent appends an entry with
+   this op:
 
-When creating a child log fork, we create a new entry in the parent log with
-the following mutation `op` values:
+   ```json
+   "ops": [
+       { "update": [ "/forks/child1/vlad", { "data": [ <binary child VLAD data> ] } ] },
+   ]
+   ```
 
-```json
-"ops": [
-    { "noop": [ "/forks/" ] },
-    { "update": [ "/forks/child1/vlad", { "bin": [ <binary child VLAD data> ] } ] },
-    { "update": [ "/forks/child1/pubkey", { "bin": [ <binary child Multi-Key pubkey data> ] } ] },
-]
-```
+   The entry-authorization run at the binding at `/` authorizes this
+   entry. The op publishes no `Multikey`, so [The Keys
+   Rule](#the-keys-rule) binds no possession proof, and unless a binding
+   closer to `/forks/child1/` exists, the collection of the op target
+   holds the binding at `/` alone.
 
-This new entry is signed using the key pair associated with `"/forks/pubkey"`.
-The `noop` mutation is used to set the context key-path to `"/forks/"` by
-including it the `op` mutation set of key-paths. It is the longest common
-key-path and thus becomes the context key-path for the `branch` function when
-running it to validate the new event in the parent log.
+2. Publish the child log. The child genesis records the parent VLAD:
 
-When the lock script associated with `"/forks/"` executes, the first
-`check_signature` call passes and the lock script exits with `SUCCESS(0)` on
-the return stack.
+   ```json
+   "ops": [
+       { "update": [ "/parent", { "data": [ <binary parent VLAD data> ] } ] },
+   ]
+   ```
 
-Then the first entry of the child log is created with the child VLAD as its
-VLAD, the prev CID set to the CID of the parent event we just created. It must
-include an `op` mutation to record the parent VLAD in the
-`"/forks/child1/parent"` leaf of the child's key-value store:
+   The genesis lock of the child VLAD authorizes the child genesis. The
+   binding list of the child genesis carries the binding at `/` to the
+   genesis lock alone, and the child genesis publishes its own
+   `/keys/primary` and `/keys/recovery`, each with the possession proof
+   of its op.
 
-```json
-"ops": [
-    { "update": [ "/forks/child1/parent", { "bin": [ <binary parent VLAD data> ] } ] },
-    { "update": [ "/forks/child1/pubkey", { "bin": [ <binary child VLAD pubkey> ] } ] },
-]
-```
+A reader can confirm the fork in both directions. The parent log names the
+child VLAD under `/forks/child1/vlad`, and the child log names the parent
+VLAD under `/parent`.
 
-The additional `"/forks/child1/pubkey"` in the child log records the signing
-key in the child in such a way that it doesn't disrupt the delegation and
-forking lock script execution but allows for the child log to have its own
-lock scripts and validate the next entry in the log. The only rule is that the
-child's initial entry can only have `op` mutations under the `"/forks/child1/"`
-key-path to ensure that the lock script from the parent executes correctly and
-validates the child's first entry.
-
-The unlock script of the first entry in the child log must be like the
-following:
-
-```rust
-#[no_mangle]
-pub fn unlock() {
-    // push the entry values
-    push("/entry/");
-
-    // push the signature created using the /forks/child1/pubkey keypair
-    push("/entry/proof");
-
-    // push the vlad
-    push("/entry/vlad");
-}
-```
-
-When validating the first entry in the first child log, the unlock script
-pushes the serialized entry, the ephemeral signature over the entry as well as
-the log's VLAD value. This puts the parameter stack into the following state:
-
-```
-      ┌──────────────────┐
-top → │ <"/entry/vlad">  │ ← child vlad
-      ├──────────────────┤
-      │ <"/entry/proof"> │ ← digital signature
-      ├──────────────────┤
-      │ <"/entry/">      │ ← signed message
-      ├──────────────────┤
-      │        ┆         │
-      ┆                  ┆
-```
-
-The first entry of the child log must be signed using the key pair associated
-with the pubkey recorded in the parent log under the `"/forks/child1/pubkey"`
-leaf. When the first entry is validated, the lock script from the parent
-associated with the parent's `"/forks/"` key-path will execute because the
-first entry in the child log only mutates key-paths under `"/forks/"`. The
-context path this time will be `"/forks/child1/"` since that is the longest
-common branch key-path in the `op` mutation set in the child's first entry.
-
-When the parent log entry's lock script executes, the following steps are
-executed:
-
-1. The `check_signature(branch("pubkey"))` fails because it sees a VLAD on top
-   of the stack and not a signature.
-2. The `check_eq(branch("vlad"))` succeeds because the `<"/forks/child1/vlad">`
-   value in the parent matches the "VLAD" value pushed on the stack by the
-   child unlock script. It pops the VLAD parameter off of the parameter stack.
-3. The `check_signature(branch("pubkey"))` succeeds because the
-   `<"/forks/child1/pubkey">` public key in the parent validates the signature
-   `<"/entry/proof">` and message `<"/entry/">` values pushed on the stack by the
-   child unlock script. It pops both off of the parameter stack.
-4. A `SUCCESS(1)` marker is pushed onto the results stack because the initial
-   `check_signature` function failed, incrementing the check counter once.
-
-The initial entry in the child log should also set up it's own lock scripts
-for governing its key-value store. The data recorded under the
-`"/forks/child1/"` branch in the child's key-value store can be used with lock
-scripts in the child to validate the second entry in the child provenance log
-which can then remove the `"/forks/child1/"` branch if so desired.
+A reader can confirm the fork in both directions. The parent log names the
+child VLAD under `/forks/child1/vlad`, and the child log names the parent
+VLAD under `/parent`.
 
 [0]: https://cryptid.tech 
 [1]: https://github.com/cryptidtech/provenance-specifications/
 [2]: https://github.com/multiformats/multiformats
 [3]: https://github.com/CommunitySpecification/1.0
-[4]: https://github.com/bitcoin/bips/blob/master/bip-0342.mediawiki
 [5]: https://github.com/cryptidtech/provenance-specifications/blob/main/specifications/nonce.md
 [6]: https://github.com/cryptidtech/provenance-specifications/blob/main/specifications/multi-sig.md
 [7]: https://github.com/cryptidtech/provenance-specifications/blob/main/specifications/multi-key.md
-[8]: https://github.com/cryptidtech/provenance-specifications/blob/main/specifications/wacc.md
 [9]: https://github.com/cryptidtech/provenance-specifications/blob/main/specifications/vlad.md
 [10]: https://github.com/cryptidtech/multi-hash.git
+[11]: https://github.com/cryptidtech/provenance-specifications/blob/main/specifications/multi-proof.md
+[12]: https://github.com/cryptidtech/provenance-specifications/blob/main/specifications/multi-transcript.md
 
 [LIPMAA]: https://github.com/AljoschaMeyer/bamboo/blob/master/README.md#links-and-entry-verification

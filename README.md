@@ -13,7 +13,6 @@ software supply chain, IP management, content authenticity, and identity.
 
 * [Provenance Logs][PLOGS]
 * [Multi-Proof][MPROOF]
-* [Wasm Cryptographic Constructs API][WACC]
 * [Multi-Transcript Specification][MTRANS]
 * Multicodec data objects
   * [Multi-Key][4]
@@ -31,5 +30,4 @@ software supply chain, IP management, content authenticity, and identity.
 [7]: https://github.com/cryptidtech/provenance-specifications/blob/main/specifications/vlad.md
 [PLOGS]: https://github.com/cryptidtech/provenance-specifications/blob/main/specifications/provenance-logs.md
 [MPROOF]: https://github.com/cryptidtech/provenance-specifications/blob/main/specifications/multi-proof.md
-[WACC]: https://github.com/cryptidtech/provenance-specifications/blob/main/specifications/wacc.md
 [MTRANS]: https://github.com/cryptidtech/provenance-specifications/blob/main/specifications/multi-transcript.md

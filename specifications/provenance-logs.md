@@ -1,5 +1,5 @@
 # Provenance Logs Specification
-**Version: 0.0.3** \
+**Version: 0.1.0** \
 **Status: Pre-draft** \
 © 2024 Cryptid Technologies, Inc.
 
@@ -16,23 +16,35 @@ This specification is subject to the [Community Specification License 1.0][3]
     2. [Normative References](#normative-references)
     3. [Terms and Definitions](#terms-and-definitions)
 3. [Specification](#specification)
-   1. [Features](#features)
-   2. [Entry](#entry)
-   3. [Virtual Name Space](#virtual-name-space)
-   4. [Hierarchical Keys](#hierarchical-keys)
-   5. [Values](#values)
-   6. [Mutation Operations](#mutation-operations)
-   7. [Unlock and Lock Containers](#unlock-and-lock-containers)
-      1. [Multiproof Evidence](#multiproof-evidence)
-      2. [Validating a Proposed Entry](#validating-a-proposed-entry)
-      3. [Program Instructions](#program-instructions)
-      4. [Unlock Containers](#unlock-containers)
-      5. [Lock Containers](#lock-containers)
-      6. [Resolving Competing Entries](#resolving-competing-entries)
-   8. [The Canonical VLAD Verifier Program](#the-canonical-vlad-verifier-program)
-   9. [The Canonical Genesis Construction](#the-canonical-genesis-construction)
-10. [Forking Provenance Logs](#forking-provenance-logs)
-      1. [Example Forking Using Delegation](#example-forking-using-delegation)
+    1. [Features](#features)
+    2. [Entry](#entry)
+    3. [Name-Path Space](#name-path-space)
+    4. [Name-Paths](#name-paths)
+    5. [Nodes](#nodes)
+    6. [Values](#values)
+    7. [Mutation Operations](#mutation-operations)
+    8. [The Reserved Nodes](#the-reserved-nodes)
+    9. [Example Mutations](#example-mutations)
+4. [Authorization](#authorization)
+    1. [Purposes and Families](#purposes-and-families)
+    2. [Locks](#locks)
+    3. [Locks in an Entry](#locks-in-an-entry)
+    4. [Reference Names](#reference-names)
+    5. [Evaluation Rules](#evaluation-rules)
+    6. [Build Order of an Entry](#build-order-of-an-entry)
+    7. [Canonical Prover and Verifier Pairs](#canonical-prover-and-verifier-pairs)
+        1. [The Genesis Lock](#the-genesis-lock)
+        2. [The Standing Entry-Authorization Lock](#the-standing-entry-authorization-lock)
+        3. [The Key-Publication Lock](#the-key-publication-lock)
+        4. [Lock Rules](#lock-rules)
+    8. [Verification of an Entry](#verification-of-an-entry)
+    9. [Resolving Competing Entries](#resolving-competing-entries)
+    10. [The Canonical Genesis Construction](#the-canonical-genesis-construction)
+    11. [One-Time Leaf Rules](#one-time-leaf-rules)
+    12. [Delegation](#delegation)
+    13. [Forced Recovery Using Priority](#forced-recovery-using-priority)
+5. [Forking Provenance Logs](#forking-provenance-logs)
+    1. [Example Fork](#example-fork)
 
 ## [Foreword](#foreword)
 
@@ -66,101 +78,74 @@ NOT THE OTHER MEMBER HAS BEEN ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ## [Introduction](#introduction)
 
 This specification describes a hash-linked data structure that is a
-cryptographically verifiable provenance log. Provenance logs are constructed as
-a singly-linked list of entries that contain an arbitrarily long, ordered list
-of mutable operations to a virtual key-value store as well as a set of
-cryptographic puzzles that must be solved by the next entry in the list for it
-to remain valid. This design ensures delegatable, recoverable and revocable
-write control over the log.
+cryptographically verifiable provenance log. A provenance log is a
+singly-linked list of entries. Each entry holds an ordered list of mutation
+operations on a tree of name-path nodes. Each node binds a lock, and the
+locks decide which next entry is valid. This design gives delegatable,
+recoverable, and revocable write control over the log.
 
 ### [Current Status](#current-status)
 
-Provenance Logs are fully defined by this specification and meets all of the needs
-of the current set of use cases. If there are new functions needed to meet new
-use cases please file a proposal as an issue in this repository.
+Provenance Logs are fully defined by this specification. The specification
+meets the needs of the current use cases. To propose a new function for a
+new use case, file an issue in this repository.
 
-This version (0.0.2) amends the validation flow and the evidence rules:
+The versions 0.0.2 and 0.0.3 defined an authorization model of paired
+programs. This version (0.1.0) replaces that model. The changes are:
 
-- the update record composes from the parsed proposed entry alone: the subject
-  is the entry's VLAD identifier in canonical byte form, and the composing host
-  derives every record field, the freshness inputs, and the proposal content
-  bytes from that entry
-- a structural acceptance gate runs at validation: every accepted proposal
-  carries multiproof evidence coverage for each affected key path and for each
-  key it publishes, independent of the script runs
-- competing proposed entries resolve through an ordered ladder of five
-  tiers: the lower check count of the dominant run, then the governing lock
-  script's key path closer to the root, then the proof class the
-  scheme-suite registry classifies, then the canonically lower declared
-  public key, then the later consumed one-time
-  state position. The rule has no entry-address test and no comparison of the
-  entries' content order, it always selects exactly one winner, and a
-  one-time state reuse rejects before the ladder runs
-- the root key path carries exactly one multiproof verifier script whose
-  canonical program runs the explicit check ladder: the threshold
-  authorization check first, then the single-signer authorization check,
-  closed by the `or` verdict; genesis installs this program, and a root
-  lock whose framed program differs from the carried one installs its own
-  structure
-- a genesis entry is one of two classes only: the log-foot entry under
-  the VLAD first lock, and the fork-child genesis under the parent
-  governing script at the fork point; both keep the key-publication
-  evidence duty, and both install the multiproof-era locks with the root
-  program
-- the checks run in program order: a failed check consumes one from the
-  check count and returns the pushed value it consumed, and the `and` and
-  `or` connectives compose the checks' verdicts
-- script selection ties govern only which verifier bytes run for a key path;
-  they are not a competing-entry rule
+- **Two-role Multiproof.** Each lock and each proof generator is a
+  `Multiproof` of the [Multi-Proof Specification][11]. It has one of two
+  roles, prover or verifier. It holds exactly one stack transcript of the
+  [Multi-Transcript Specification][12].
+- **Name-path nodes.** The state of a log is a tree of nodes. A node has a
+  kind (`Folder` or `File`), a value for a file, and a lock binding. The
+  lock binding is the 64-byte content address of a verifier lock.
+- **Two ops.** The ops are `Update` and `Delete`. An `Update` carries
+  optional fields. The `Noop` op is removed.
+- **Reserved nodes.** The nodes `/` and `/entry` always exist. Further
+  reserved nodes map the fields of the proposed entry, for example
+  `/seqno`, `/ops`, and `/proofs`. No op creates, changes, or deletes a
+  reserved node, except a lock-only `Update` of `/entry`.
+- **The reserved `/entry` node.** The value of `/entry` is the proposed
+  entry, except the entry-authorization proof. The lock of `/entry` is the
+  entry-authorization lock of the log.
+- **Context names.** A value that is not a node has a virtual name under
+  the reserved prefix `/ctx`. One `Context` implementation for each
+  validation kind binds these names.
+- **No unlock.** The entry has no unlock field. The `/entry/unlock` key is
+  removed. The proof data of an entry lives only in its proofs map.
+- **Reference names.** A verifier reads the proof data, the entry, and the
+  keys through the names of [Reference Names](#reference-names).
+- **Committed-state resolution.** A plain name-path resolves against the
+  committed state. An entry cannot replace the key that authorizes it.
+- **Build order.** A producer builds the key-publication proofs first and
+  the entry-authorization proof last.
+- **Verification of an entry.** One entry-authorization run checks each
+  entry. A lock runs for an op only when the op publishes a key. No
+  root-to-leaf chain of locks runs.
+- **Exact locks.** An entry carries exactly the locks that it evaluates.
+- **Check count and two-check rule.** A passed check reports the count of
+  the checks that failed before it. An entry-authorization lock holds two
+  or more check commands.
+- **Recovery-first priority.** The standing entry-authorization lock checks
+  the recovery threshold key first and the primary key second. A recovery
+  proof wins over a primary-key proof.
+- **Canonical prover and verifier pairs.** This document defines three
+  fixed lock transcripts, each with its prover. They are the genesis lock,
+  the standing entry-authorization lock, and the key-publication lock.
+- **The ladder.** The winner ladder for competing entries starts with the
+  check count of the entry-authorization run.
+- **64-byte defaults.** The previous link, the lipmaa link, the entry
+  address, the lock address, and the canonical challenge are 64 bytes long.
+- **One-time leaf rules.** The provider enforces distinct leaves in one run.
+  It rejects a leaf reuse, and it persists each key advance before it
+  releases a signature.
+- **Position binding.** Each transcript absorbs `/entry` or
+  `/ctx/entry/body` directly. The separate freshness derivation of the
+  earlier versions is removed.
 
-This version (0.0.3) records the following changes from the 0.0.2 text:
-
-- the canonical VLAD verifier program and the canonical genesis
-  construction become explicit sections: the genesis VLAD carries a
-  verifier program with a public-input block, and the ceremony fixes the
-  two-leaf VLAD order, the recovery tier, the entry ops, the zeroization,
-  and the atomic publication
-- the deposit-table handoff replaces the earlier run-state handoff
-  wording: the unlock container records the deposit table, the verifier
-  `open` loads it fail-closed as its first instruction, and the verifier
-  run re-traces its own absorb history
-- `/locks/<n>` becomes a resolvable view on an entry: its value is the
-  canonical byte encoding of the entry's lock position `n`
-- the explicit check step model: the instruction zoo retires
-  `check-evidence` and its declared slots, `or` joins the zoo as the
-  second verdict connective beside `and`, a failed check consumes one
-  from the check count and returns the pushed value it consumed, a
-  succeeded verdict masks the failures its referenced checks recorded,
-  and the declared check position of the succeeded check is the verdict
-  value the winner rules compare
-- the standing root authorization program: the canonical program the
-  root key path carries has a nine-value public-input block — the
-  protocol label, the protocol version, the active sponge mode, the
-  seqno, the prev, lipmaa, and genesis-or-foot links, the threshold
-  recovery public key, and the single-signer public key — absorbs the
-  block, the vlad, the two anchor key values, `/entry/ops`, the entry's
-  locks, and its proofs except `/proofs/entry/`, pushes the
-  `/proofs/entry/` material, and closes with the two-check `or` ladder
-  over the two public-input pins
-- the standing-lock rules: the standing root lock program anchors
-  `/keys/primary` and `/keys/recovery`, and a resolved state key MUST
-  equal the evidence's public-key attribute and any declared
-  public-input pin, a three-way byte equality whose mismatch rejects
-  fail-closed
-- the recovery tier: the ceremony backs it with a real t-of-n Lamport
-  threshold share set whose shares are real material in holders'
-  possession, the one-time guard records each consumed share leaf, the
-  site persists that guard state, and a repeated share leaf rejects
-  fail-closed
-- the leaf budget: two-leaf pools rotate per entry, each published key
-  pays its own possession proof, and each rotation entry publishes its
-  successor key and its successor's possession proof
-- the trust-on-first-use note and the ceremony-window risk note: a fresh
-  site pins the genesis materials at first contact and has no
-  out-of-band method to detect a competing genesis, and the ephemeral
-  secret exists only between minting and publication
-
-This release has no compatibility path.
+This release has no compatibility path. An entry of an earlier version does
+not decode, and a 0.1.0 entry does not decode in an earlier implementation.
 
 ### [Normative References](#normative-references)
 
@@ -178,13 +163,13 @@ specification][7].
 This document refers to `multihash` values. The normative reference for which
 can be found in the [Multi-Hash specification][10].
 
-This document refers to the multiproof statement containers and the container
-programs that authorize the entries of a log. The normative reference for which
-can be found in the [Multi-Proof Specification][11] (0.5.0).
+This document refers to the `Multiproof` container, its roles, its public
+values, and the `Context` model. The normative reference for which can be
+found in the [Multi-Proof Specification][11].
 
-This document refers to the program containers and the instruction vocabulary
-the container runs execute. The normative reference for which can be found in
-the [Multi-Transcript Specification][12] (0.2.0).
+This document refers to the stack transcript, its commands, and its caps. The
+normative reference for which can be found in the [Multi-Transcript
+Specification][12].
 
 This document refers to `vlad`s. The normative reference for which can be found
 in the [vlad specification][9].
@@ -192,12 +177,11 @@ in the [vlad specification][9].
 ### [Terms and Definitions](#terms-and-definitions)
 
 **DAG**
-: A directed acyclic graph. 
+: A directed acyclic graph.
 
 **LipmaaLinks**
-: A cryptographically secure hash of some older 
-entry in the log, chosen such that there are 
-short paths between any pair of entries.
+: A cryptographically secure hash of some older entry in the log. The log
+chooses the entry so that short paths exist between any pair of entries.
 
 **Multihash**
 : A self-describing hash value: the varuint of the hash codec, the varuint
@@ -207,11 +191,61 @@ of the digest length, and the digest octets.
 : The default multihash encoding, whose canonical wire form is the two
 octets `00 00`.
 
-**Noop**
-: No operation
-
 **Seqno**
 : A sequence number represented as a positive integer.
+
+**Name-Path**
+: A UTF-8 path that names one node, for example `/keys/primary`.
+
+**Node**
+: The state at one name-path: a kind, a value for a file, and a lock
+address.
+
+**Folder**
+: A node that holds no value. A folder can have child nodes.
+
+**File**
+: A node that holds a value. A file has no child nodes.
+
+**Lock**
+: A verifier `Multiproof` that a node binds through its lock address.
+
+**Lock Address**
+: The 64-byte multihash content address of the canonical bytes of a lock.
+
+**Entry-Authorization Lock**
+: The lock bound to the reserved `/entry` node. It authorizes each next
+entry of the log.
+
+**Reserved Node**
+: A node that the log defines. `/` and `/entry` always exist. The other
+reserved nodes map the fields of the proposed entry.
+
+**Context Name**
+: A virtual name under the prefix `/ctx`. A `Context` implementation binds
+it. It is not a name-path of a node.
+
+**Key-Publishing Op**
+: An `Update` op whose written value decodes as a public `Multikey`.
+
+**Key-Publication Lock**
+: A lock with the purpose `KeyPublication`. It checks possession of the key
+that a key-publishing op writes.
+
+**Proof Data**
+: The single value that a prover run leaves on its stack. The producer
+stores it in the proofs map of the proposed entry.
+
+**Check Count**
+: The number of plain checks that failed in a verifier run before the run
+stopped.
+
+**Committed State**
+: The node tree after the ops of every accepted entry, from the foot to the
+head.
+
+**Proposed State**
+: The committed state with the ops of the proposed entry applied.
 
 ## [Specification](#specification)
 
@@ -225,1404 +259,943 @@ Provenance Logs support the following list of features:
   forming a DAG of logs.
 * Stable, non-key-material identifier to scope/namespace each branch in the
   DAG of logs.
-* Multiproof lock containers authorize every next entry: the entry carries
-  its verifier containers inline, the unlocking entry carries its prover
-  container, and the containers run as the program runs of the container
-  runtime.
+* Multiproof locks authorize every next entry. Each node binds a lock by its
+  content address. Each entry carries the locks that it evaluates. Each
+  entry carries the proof data for those locks in its proofs map.
 * Serialization in multiformats terms alone: entry links carry plain
   multihashes, and every store key is the canonical multihash encoding the
   entry addresses itself with.
 
 ### [Entry](#entry)
 
-Each entry contains the entry's version, the VLAD identifier,
-the multihash link of the previous entry, the multihash link of the lipmaa
-predecessor, the entry's sequence number, the list of mutation operations,
-the lock containers for validating the next entry, the unlock container
-used for validating this entry, and the named proof data for validating
-this entry.
+Each entry contains these fields:
+
+1. the entry version
+2. the VLAD identifier
+3. the multihash link of the previous entry
+4. the multihash link of the lipmaa predecessor
+5. the sequence number
+6. the list of mutation operations
+7. the locks that the entry evaluates, as defined in [Locks in an
+   Entry](#locks-in-an-entry)
+8. the proofs map, which holds the named proof data that validates this
+   entry
+
+An entry has no unlock field.
 
 The entry's links are plain multihashes. The target codec is implicit in
-every link — the target is always a provenance-log entry, and the link
+every link. The target is always a provenance-log entry, and the link
 carries no tag beyond the hash. The log applies three address rules:
 
-- **Self-address.** Each entry is its own content address: the
-  blake3-256 multihash over the entry's canonical bytes, the multihash
-  the entry's sigil and version introduce. Every stored address is 34
-  octets: the `0x1e` blake3 codec, the `0x20` 32-octet digest length, and
-  the digest. For example, the canonical default entry of the reference
-  implementation stores this address:
-  `0x1e 0x20 3d ec 02 25 f0 19 cb b5 a9 83 bd f9 32 20 d7 b0 f4 d2 09 75
-  3e c3 ed b2 c7 8d 92 01 cb 65 9b 1b`.
+- **Self-address.** Each entry is its own content address. The address is
+  the blake3 multihash with a 64-byte digest over the canonical bytes of the
+  entry. Every stored address is 66 octets: the `0x1e` blake3 codec, the
+  `0x40` digest length, and the 64 digest octets. The address covers every
+  field of the entry, including the proofs map.
 - **Implicit target codec.** A link names a provenance-log entry through
-  its address alone; no link carries a codec prefix or a container
+  its address alone. No link carries a codec prefix or a container
   framing around the multihash.
 - **Null link.** The null link is the default multihash encoding, whose
   canonical wire form is the two octets `00 00`. The genesis position
-  carries the null link in its prev field, a position off the lipmaa
-  chain carries the null link in its lipmaa field, and a genesis position
-  supplies the null link for its genesis field; the entries after the
-  genesis bind the log's foot link.
+  carries the null link in its prev field. A position off the lipmaa
+  chain carries the null link in its lipmaa field.
+
+The previous link and the lipmaa link are entry addresses. Each of them
+therefore holds a 64-byte digest.
 
 The log stores its entries keyed on the canonical multihash encoding of
-each entry's content address: the store key is the link every other
+each entry's content address. The store key is the link every other
 entry's links name. The log's `foot` and `head` are entry links of the
-same type: the foot is the first entry's link and the head is the most
+same type. The foot is the first entry's link, and the head is the most
 recent entry's link.
 
-The log's authorization runs on containers: each entry's `locks` hold
-verifier multiproof containers whose framed programs the executor runs,
-the entry's `unlock` holds an explicit prover multiproof container whose
-push-only program records the deposit table, and the entry's named proofs
-carry the evidence the acceptance gate collects. When an entry's proof
-data decodes as a
-container of [Multiproof Evidence](#multiproof-evidence), the evidence
-container and its purpose are what the paired container runs verify, and
-the key the entry publishes and the key-path it modifies are the claims
-the record binding checks compare.
+Two virtual values of the entry are available to the transcripts:
 
-### [Virtual Name Space](#virtual-name-space)
+- `/entry` is the value of the reserved `/entry` file. It is the proposed
+  entry with its metadata, its ops, its locks, and its proofs map, except
+  the entry-authorization proof `/proofs/entry`.
+- `/ctx/entry/body` is a Context name that key-publication validation
+  binds. It is the proposed entry without its proofs map.
 
-Provenance logs are a sequence of entries that each contain an ordered list
-of mutation operations applied to a virtual key-value pair store. There are
-three different possible operations: `update`, `delete`, and `noop`. `update` 
-creates/modifies the value associated with a key-path. `delete`
-removes a key-value pair. `noop` does nothing, but does
-"touch" the associated key-path and is important for the authorization the
-entry's containers evaluate. As each entry in the log is verified and
-processed, the mutations contained within
-are applied to the virtual key-value pair storage. These pairs
-have no intrinsic meaning. It is expected that they will have meaning in the
-context of the programs the entry's lock containers frame as well as in the
-context of applications consuming the logs.
+Both values hold the version, the VLAD, the previous link, the lipmaa
+link, the sequence number, the ops, and the locks, in their canonical
+encoding. Each canonical transcript absorbs one of them directly. Each
+proof therefore binds to the position, the ops, and the locks of one
+entry. The entry-authorization proof absorbs `/entry`, so it also covers
+every key-publication proof.
 
-### [Hierarchical Keys](#hierarchical-keys)
+### [Name-Path Space](#name-path-space)
 
-The keys in the virtual key-value pair system are [UTF-8](https://www.w3schools.com/charsets/ref_html_utf8.asp) strings of printable
-characters and are hierarchical in nature. They work similarly to file paths in
-Linux in that they use the forward slash `/` character as the separator. All
-keys must begin with the `/` character. Multiple `/` characters together are
-invalid. Key-paths that end with a `/` are called branch key-paths and
-key-paths that do not are called leaf key-paths. It is correct to mentally
-think of branches like filesystem folders and leaves like files inside folders.
-A branch can contain other branches and/or leaves.
+The state of a provenance log is a tree of nodes. Each node has a
+name-path. Each entry holds an ordered list of mutation operations on the
+tree. A site verifies each entry of the log and applies its ops to the
+tree. The log defines a set of [reserved nodes](#the-reserved-nodes). The
+other nodes are user nodes, which the ops create. The nodes have no intrinsic meaning. They get meaning from the locks
+that read them through references, and from the applications that use the
+log.
+
+### [Name-Paths](#name-paths)
+
+A name-path is a [UTF-8](https://www.w3schools.com/charsets/ref_html_utf8.asp)
+string of printable characters. The name-paths are hierarchical. They work
+like the file paths of Linux, with the forward slash `/` as the separator.
+
+1. A name-path MUST begin with the `/` character.
+2. A name-path MUST NOT hold two or more `/` characters together.
+3. The parent of a name-path is the name-path without its last segment. The
+   parent of `/keys/primary` is `/keys`. The parent of `/keys` is `/`.
+
+The kind of the node, not the form of the name-path, tells a folder from a
+file.
+
+### [Nodes](#nodes)
+
+Each node has these fields:
+
+1. **The kind.** The kind is `Folder` or `File`.
+2. **The value.** A file holds one value of [Values](#values). A folder
+   holds no value.
+3. **The lock address.** The lock address is the content address of a
+   verifier lock `Multiproof`. It is a multihash with a 64-byte digest over
+   the canonical bytes of the lock. The default hash is blake3 (`0x1e`).
+   Under the `fips` feature, the hash is SHA2-512 (`0x13`), with the same
+   64-byte length.
+
+The tree keeps these invariants after each op:
+
+- Every folder holds no value, and every file holds a value.
+- The parent of every node other than `/` is a folder.
+
+A read of a file gives its value. A read of a folder gives the name-paths
+of its children:
+
+- For client code, `get_value` of a folder returns `Vec<NamePath>`.
+- For a transcript, a reference to a folder pushes one canonical value: a
+  varuint count, then each child name-path as varbytes.
+
+The children of `/ops` keep the entry order. The children of every other
+folder are in ascending byte order. A transcript can therefore commit to a
+folder structure.
+
+```text
+<folder read> ::= <varuint count> (<varbytes child name-path>)*
+```
 
 ### [Values](#values)
 
-The values in the key-value pair store are self describing and can take one of
-three values: *nil*, *str*, or *data*. *nil* is an empty value. *str*
-is a UTF-8 text string. *data* is a binary blob.
+The value of a file is self-describing. It is one of three variants: *nil*,
+*str*, or *data*. *nil* is an empty value. *str* is a UTF-8 text string.
+*data* is a binary blob.
 
 ### [Mutation Operations](#mutation-operations)
 
-Let's assume the first entry in a provenance log includes the following
-mutation ops:
+An entry holds an ordered list of ops. There are two ops:
+
+- `Update(path, { kind?, value?, lock? })` creates or changes the node at
+  `path`. Each of the three fields is optional.
+- `Delete(path)` removes the node at `path`.
+
+The `Noop` op of the earlier versions is removed.
+
+The rules of `Update`:
+
+1. An `Update` on a name-path that does not exist creates the node. It MUST
+   carry the kind and the lock. When the kind is `File`, it MUST also carry
+   the value.
+2. The parent of a created node MUST be an existing folder, or a folder that
+   an earlier op of the same entry creates.
+3. An `Update` on an existing name-path changes only the fields that it
+   carries. The other fields keep their values.
+4. A lock change is an `Update` that carries a lock.
+5. An `Update` MUST NOT create a node under the prefix `/ctx`.
+6. An `Update` of a reserved node rejects the entry. The only exception is
+   a lock-only `Update` of `/entry`.
+
+The rules of `Delete`:
+
+1. A `Delete` of a folder that has children rejects the entry.
+2. A `Delete` of `/`, of `/entry`, or of any other reserved node rejects
+   the entry.
+
+A change of kind is a `Delete` of the node, and then an `Update` that
+creates the node again with the new kind.
+
+An op that breaks a rule rejects the entry. The ops apply in list order, and
+each op sees the result of the earlier ops of the same entry.
+
+### [The Reserved Nodes](#the-reserved-nodes)
+
+The log defines these reserved nodes. The root `/` and the entry node
+`/entry` always exist. The other reserved nodes map the fields of the
+proposed entry. Their values come from the entry.
+
+| Node | Kind | Value |
+|------|------|-------|
+| `/` | folder | The root of the tree. Its children are the top-level nodes. |
+| `/version` | file | The entry version. |
+| `/vlad` | file | The VLAD of the log. |
+| `/prev` | file | The previous link. |
+| `/lipmaa` | file | The lipmaa link. |
+| `/seqno` | file | The sequence number. |
+| `/ops` | folder | The ops of the entry. Each child is `/ops/<index>`, the decimal entry index of the op, so the children keep the entry order. |
+| `/locks` | folder | The locks of `Entry.locks`. Each child is `/locks/<address>`, the lowercase hex of the canonical multihash bytes of the lock address. |
+| `/proofs` | folder | The proof data of the entry, named by proof name, for example `/proofs/entry` and `/proofs/keys/primary`. |
+| `/entry` | file | The virtual value `/entry` of [Entry](#entry): the proposed entry except `/proofs/entry`. |
+
+These rules apply to the reserved nodes:
+
+1. No op can create, change, or delete a reserved node. The only exception
+   is item 3.
+2. The lock of `/entry` is the entry-authorization lock of the log.
+3. A lock-only `Update` of `/entry` changes the entry-authorization lock.
+   An op that sets the value of `/entry` or deletes it rejects the entry.
+4. The prefix `/ctx` is reserved for Context names. No op can create a node
+   under `/ctx`.
+
+The genesis entry binds the first entry-authorization lock to `/entry`
+with an `Update` that carries only a lock. Each later lock change on
+`/entry` is also a lock-only `Update`. The old lock checks the entry that
+holds the change.
+
+### [Example Mutations](#example-mutations)
+
+The listings below use a readable form of the ops. A lock address is shown
+as a name in angle brackets.
+
+Assume that an entry holds these ops:
 
 ```json
 "ops": [
-    { "noop": [ "/" ] },
-    { "update": [ "/name", { "str": [ "foo" ] } ] },
-    { "update": [ "/move", { "str": [ "zig" ] } ] },
-    { "delete": [ "/zig" ] },
+    { "update": [ "/app", { "kind": "folder", "lock": "<lock A>" } ] },
+    { "update": [ "/app/name", { "kind": "file", "value": { "str": [ "foo" ] }, "lock": "<lock A>" } ] },
+    { "update": [ "/app/move", { "kind": "file", "value": { "str": [ "zig" ] }, "lock": "<lock A>" } ] },
 ]
 ```
 
-After validating the first entry and applying its mutations, the virtual
-key-value store contains the following:
+After the site verifies the entry and applies its ops, the tree holds these
+nodes, together with the nodes of the earlier entries:
 
 ```json
 {
-    "/name": "foo",
-    "/move": "zig",
+    "/app": { "kind": "folder", "lock": "<lock A>" },
+    "/app/name": { "kind": "file", "value": "foo", "lock": "<lock A>" },
+    "/app/move": { "kind": "file", "value": "zig", "lock": "<lock A>" },
 }
 ```
 
-Then, assume the second entry contains the following mutation ops:
+A read of `/app` gives the array `[ "/app/move", "/app/name" ]`.
+
+Then assume that the next entry holds these ops:
 
 ```json
 "ops": [
-    { "update": [ "/name", { "str": [ "bar" ] } ] },
-    { "delete": [ "/answer" ] },
-    { "update": [ "/move", { "str": [ "zig" ] } ] },
+    { "update": [ "/app/name", { "value": { "str": [ "bar" ] } } ] },
+    { "update": [ "/app/move", { "lock": "<lock B>" } ] },
+    { "delete": [ "/app/move" ] },
 ]
 ```
 
-After validating the second entry and applying its mutations, the virtual
-key-value store contains the following:
+The first op changes only the value of `/app/name`. The second op changes
+only the lock of `/app/move`. The third op removes `/app/move`. After the
+site applies the ops, the tree holds these nodes:
 
 ```json
 {
-    "/name": "bar",
-    "/move": "zig"
+    "/app": { "kind": "folder", "lock": "<lock A>" },
+    "/app/name": { "kind": "file", "value": "bar", "lock": "<lock A>" },
 }
 ```
 
-## [Unlock and Lock Containers](#unlock-and-lock-containers)
+None of these ops publishes a key, so no op lock runs. The
+entry-authorization run covers every op of the entry.
 
-Each entry contains a list of lock containers and a single unlock container.
-The set of lock containers define the conditions which must be met by the
-next entry in the log for it to be valid. The unlock container is the
-solution to one of the lock containers in the previous entry. All
-containers are multiproof statement containers of the [Multi-Proof
-Specification][11]: each lock container holds the verifier role and its
-family payload frames the verifier program the executor runs, and the
-unlock container holds the prover role and carries the proof material the
-paired program resolves. When a program run executes, it is expected to
-resolve its data against the log's state. Along with the virtual
-key-value store built up from the op (operations) in each event, the runs
-may also resolve the fields in the event they are a part of (e.g. vlad,
-seqno, etc). A pairing can only be authorized using data associated with
-its corresponding event. A lock container's program may resolve all data
-in the key-value store as well as the data in the entry which carries it.
+## [Authorization](#authorization)
 
-The runtime hosts no virtual machine: the [wacc][8] VM leaves the provenance
-stack and keeps its archive, and the containers run as the program runs of
-the [Multi-Transcript Specification][12] (0.2.0) — an explicit unlock
-container records the deposit table, then the verifier container executes.
+This section defines how the locks of the log authorize each next entry.
+The [Multi-Proof Specification][11] defines the container, and the
+[Multi-Transcript Specification][12] defines the commands. This section
+defines the provenance-log `Context` implementations, the canonical
+transcripts, and the log rules.
 
-### [Multiproof Evidence](#multiproof-evidence)
+### [Purposes and Families](#purposes-and-families)
 
-The proof machinery of a key-publishing log is the [Multi-Proof
-Specification][11]. A proposed entry's proof data is a `Multiproof`
-evidence container: a container that self-identifies its purpose through
-its header, and the purpose is what authorizes the entry. The two
-purposes map onto the log's two kinds of update events:
+A provenance log uses these purposes:
 
-- **Authorization (purpose 0), the log-event-authorization purpose.** The
-  evidence authorizes signing with, or operating on, the key at the key
-  path the entry modifies: it binds the entry's pending position and that
-  key path through its `context` attribute, and it carries no published
-  key of its own.
-- **Key publication (purpose 1), the key-publication-authorization
-  purpose, the proof of possession.** The evidence publishes the key the
-  entry stores on that key path: it binds its `public-key` attribute to
-  the entry's published key byte for byte and its `key-algorithm`
-  attribute to the published key's codec, and its freshness digest binds
-  the statement to the pending entry's position.
+| Purpose | Id | Meaning |
+|---------|---:|---------|
+| `EventAuthorization` | 0 | The proof authorizes the entry as the next event of the log. |
+| `KeyPublication` | 1 | The proof shows possession of a key that the entry publishes. |
 
-A key the scheme-suite registry of the [Multi-Proof Specification][11]
-(0.5.0) classifies `one-time` consumes one leaf per possession proof, and
-the one-time guard of that specification records each consumed leaf while
-the site persists the guard state. The leaf budget of the log is the
-rotation cadence of that consumption: two-leaf pools rotate per entry.
-Each published key pays its own possession proof. Each rotation entry
-publishes its successor key and its successor's possession proof, so the
-published chain never runs ahead of an unpublished proof.
+A provenance log uses these proof families:
 
-The verification is one pipeline over one update record (`UpdateContext`
-in the reference implementation). The verifying host composes the record
-from the proposed entry and the log state before any pairing runs: the
-subject identity, the sequence number, the predecessor, lipmaa, and
-genesis entry links, the entry version, the protocol version, the log's
-VLAD bytes, the proposal content bytes, the published key, and the key
-path the entry modifies. The record's link fields carry the canonical
-multihash encodings of the entry's links, so a genesis position binds the
-null link in its genesis field the same way. The record carries the same
-facts the proposed entry carries, and the composing host derives every
-field from one parsed proposed entry alone:
+| Family | Id | Meaning |
+|--------|---:|---------|
+| `Signature` | 0 | The proof is a [Multi-Sig][6] signature. |
+| `Mpcith` | 1 | The proof is an MPC-in-the-head proof, for a key that cannot sign, such as an ML-KEM key. |
 
-- The record's subject is the entry's VLAD identifier in its canonical
-  byte form. The composing host derives it from the parsed entry; no
-  caller-supplied or run-supplied identity substitutes for it. A child
-  log of a fork carries its own VLAD, so evidence minted for the parent
-  log's subject rejects on the child log.
-- The sequence number and the entry version are the entry's sequence
-  number and version, the predecessor and lipmaa links are the entry's
-  previous-entry and lipmaa multihashes, the log's genesis link is the
-  foot entry's link, the published path is the key-path the entry's
-  mutations modify, and the published key is the key those mutations
-  store.
-- The record's log VLAD is the canonical byte form of the log's VLAD
-  identifier, and the record's update content is the proposal content of
-  the pending entry, defined below. The composing host derives both from
-  the pending entry for the freshness derivation the [Multi-Proof
-  Specification][11] defines.
+The provenance-log container type is:
 
-The entry's paired runs verify the entry's evidence. The pipeline orders
-the checks: the purpose resolution and the statement rules, the codec
-allowlist consult of the purpose, the freshness check against the
-position values, the path binding check, the key binding check, and the
-family verification over the recorded challenge. The Multi-Proof
-Specification defines the pipeline, and the gate consults it through the
-pipeline's verification call over the composed record with the
-link-typed position values; this specification fixes the trust boundary:
-the pipeline proves the evidence is consistent with the composed record,
-and the composing call — the steps of [Validating a Proposed
-Entry](#validating-a-proposed-entry) — owns the record's truthfulness
-against the committed log data.
-
-The proposal content of a proposed entry is the canonical binary
-encoding of the entry's `ops` region in the entry's binary layout order:
-the varuint count the region introduces and the mutation operations it
-carries. The container regions and the proofs map are not part of the
-proposal content, and the unlock container is not part of it either: the
-unlock side verifies over the challenge the paired verifier run re-traces
-from the freshness the content composes, and the lock containers run their
-framed programs over the composed record. An
-entry with no mutation operations encodes an empty `ops` region, and the
-log's foot (genesis) entry encodes its region the same way as every other
-entry. Two proposed entries whose `ops` regions differ derive different
-freshness digests, so evidence minted for one proposal never verifies
-against the other: one piece of evidence covers one update record.
-
-The runs of the pipeline are the two-stage program runs the
-[Multi-Transcript Specification][12] (0.2.0) defines. Each lock container's
-family payload frames one verifier program of the pairing, and the unlock
-container carries the pairing's push-only prover program: the prover side
-carries `push` steps only, and no prover program of a pairing carries an
-absorb step. A log carries its governing verifier containers
-in the entry's lock list, in root-to-leaf order: the pairing runs the list
-in order and the first verifying pairing wins, and a container whose
-`context` attribute names a key path binds the pending record's published
-path, so it authorizes only the entries that publish on that path. The
-run order is a rule for one entry's authorization alone: it never orders
-competing proposed entries against each other, and competing entries
-resolve through [Resolving Competing
-Entries](#resolving-competing-entries). A fresh log seeds its governing
-set from the log's first lock, the verifier
-multiproof container the VLAD carries as its signed message: the VLAD's
-message MUST carry the verifier multiproof container form — the message
-opens with the `multiproof-evidence` sigil, the container version tag,
-and the verifier role id of the [Multi-Proof Specification][11] — and a
-log MUST seed its first lock from the VLAD's message, `vlad.message()`, so
-the container the pairing runs is the container the VLAD signed, and MUST
-reject the null VLAD as its identifier. The reference implementation frames one
-canonical verifier program for a lock: the program that opens the deposit
-table the pairing's unlock records, runs the freshness, path, and key
-binding checks, re-traces the canonical statement steps, and closes with
-the signature check over the `sign-message` squeeze its own `challenge`
-step squeezes against the signature key the log state publishes at its
-anchor key path.
-
-The pairing handoff carries the deposit table. The prover run (the
-unlock flow) resolves its `push` data ids over the evidence and the
-entry-composed position record and records the deposit table: the
-deposit table is the only state the paired verifier run consumes. The
-verifier run (the lock flow) opens the deposit table fail-closed as its
-first instruction, re-traces its own labeled absorb steps, squeezes its
-challenges from its own re-traced history, and runs the binding checks
-and the family verification over the squeezes it re-derived. A program
-that carries a family check instruction of its own had its family
-verification run inside the program; a program that carries none
-delegates to the `sign-message` squeeze it squeezes from its own
-history, and the unlock container's proof material verifies for it. The
-final verdict is the pairing's half of the authorization: the pairing
-run is one lock-container run whose verdict is that key path's step-6
-success value, under the acceptance steps of [Validating a Proposed
-Entry](#validating-a-proposed-entry). The program wire and the caps that
-bind the runs are the [Multi-Transcript Specification][12] (0.2.0)'s.
-
-### [Validating a Proposed Entry](#validating-a-proposed-entry)
-
-It is critical to the security of the log that the validation of each entry be
-done following a very specific order of operations:
-
-1. Create two empty key-value stores.
-2. Load the proposed entry fields (e.g. seqno, vlad, unlock, proofs, etc)
-   into one
-   key-value store to establish the proposed state. DO NOT apply the `ops`
-   mutations from the proposed entry.
-3. Load the unlock container from the proposed entry: the unlock
-   container is an explicit prover multiproof container whose push-only
-   program records the deposit table, and the deposit table is the only
-   state the lock runs consume.
-4. Apply the mutations for each entry in the log, from the foot (first) to the
-   head (last), to the other key-value store to establish the current state of
-   the log for the lock container execution.
-5. Execute each lock container from the current entry in root to leaf order. For
-   each lock container, clone the proposed-state store from step 2 and the
-   deposit table from step 3 into a fresh verifier run and execute it.
-6. The first lock container whose run reports SUCCESS wins; all other
-   verdicts indicate a failure, and an entry for which no lock run
-   reports SUCCESS rejects.
-7. Compose the update record from the parsed proposed entry and the committed
-   log state alone, per [Multiproof Evidence](#multiproof-evidence): every
-   record field, the freshness inputs, and the proposal content bytes derive
-   from that entry; no record field takes a caller-supplied or
-   run-supplied value.
-8. Run the acceptance gate below. A proposal that fails the gate rejects.
-9. Apply the proposed entry's `ops` mutations to the head of the log and
-   advance the entry chain only after every step above passes. A failure at
-   any step leaves the log untouched.
-
-**The acceptance gate.** The gate is structural: it runs before and
-independent of any pairing run, and the programmable container policy stays in
-force under it. The gate classifies every blob of the entry's proof map:
-
-- A blob that decodes as a canonical `Multiproof` evidence container of the
-  [Multi-Proof Specification][11] counts toward evidence coverage.
-- A blob that does not decode is free-form data only: the framed programs
-  of the entry's locks resolve it unchanged, and it never counts as
-  coverage.
-- A blob that decodes but fails its verification rejects the proposal with a
-  named error.
-
-The gate collects the decoding containers against the key paths the entry's
-mutations affect — each path under the policy its governing lock container
-carries — and against the key or keys the entry publishes. A proposal MUST
-carry:
-
-- the authorization material its own lock containers verify, at the
-  `/proofs/entry/` name; and
-- one key-publication evidence for each key the entry publishes.
-
-The gate's rejections are named errors: a proposal that carries no
-`/proofs/entry/` authorization material, a proposal with a missing or
-unverified publication evidence for a published key, and a proposal that
-carries an evidence for a key the entry does not publish reject. The
-containers an entry carries, and the VLAD first lock the log
-presents, resolve through the container execution model. A genesis entry is
-one of two classes only: the log-foot entry under the VLAD first lock, and
-the fork-child genesis under the parent governing container at the fork
-point. Both genesis classes keep the key-publication evidence duty of the
-gate, and both install the multiproof lock containers with the root program
-of [The Root Lock Container](#the-root-lock-container). The log-foot
-genesis installs through the canonical genesis construction of [The
-Canonical Genesis Construction](#the-canonical-genesis-construction): its
-first lock is the canonical genesis verifier container the VLAD signs,
-and the run that validates it checks leaf 0 first and leaf 1 second. The
-authorization duty of every entry is the entry run's own authorization: the
-`/proofs/entry/` authorization material the entry's own lock containers
-verify satisfies the duty, the genesis entry carries the genesis
-authorization at that name, and the leaf order the canonical genesis
-program fixes is the leaf order that run verifies. The key-publication
-evidence duty stays per published key. The fork-child genesis keeps the parent governing
-container at the fork point
-as the first lock its VLAD carries, and `Log.first_lock` seeds from
-`vlad.message()` in both classes. No in-place migration entry exists.
-
-### [Program Instructions](#program-instructions)
-
-The executor exposes the instruction vocabulary of the [Multi-Transcript
-Specification][12] (0.2.0) to the runs: a data id is opaque to the
-program, and the executor resolves it from the run context — the
-evidence container's attributes, the position fields of the pending
-entry, key-value paths over the log state such as the `/entry/` field
-paths, the `/proofs/<name>` paths, and the `/locks/<n>` paths, the
-caller's supplied byte material, the values of a verifier container's
-public-input block, and the values a prover run deposited earlier. A
-data id the executor cannot resolve fails the run closed. The
-instructions a verifier program of a log carries:
-
-**open**
-: The first instruction of a verifier program of a pairing, and no
-other instruction may precede it. The run opens the deposit table its
-paired prover run deposited: an open that finds no deposit table, or a
-malformed one, fails closed.
-
-**check-freshness**
-: Compares the evidence container's freshness attribute with the
-position-derived digest of the pending update record; a mismatch fails
-the check.
-
-**check-path**
-: Binds the evidence's claims to the pending entry: the `subject`
-attribute MUST equal the event's actor claim, and every position
-attribute the evidence carries MUST equal the pending record's
-corresponding position value — the links through their canonical
-multihash encodings — byte for byte. The `context` attribute is
-compared when the evidence carries it: it MUST equal the key path the
-pending entry modifies.
-
-**check-key**
-: Binds the evidence's publication to the published key: the
-key-publication purpose MUST carry a `public-key` attribute that equals
-the published key byte for byte and a `key-algorithm` attribute that
-names the published key's codec.
-
-**check-signature**
-: Verifies the pushed authorization material over the recorded challenge
-using the key the data id resolves to — a key-value path over the log
-state. The paired prover program deposits the material, and a verifier
-`push` step routes it to the run's data. A failed check consumes one from
-the check counter and returns the pushed material it consumed.
-This instruction understands the [Multi-Key][7] and [Multi-Sig][6]
-formats and is able to verify any digital signature they support.
-
-**push-data**
-: The argument field is one key-value path. The run pushes the value the
-path resolves into the run's data, where the program's checks consume
-it, and the pushed values carry to-be-verified data only.
-
-**push-proof**
-: The argument fields are one key-value path and one expected type. The
-run resolves the path to a proof payload, binds the payload to the
-expected type, and pushes it into the run's data, and a payload that
-does not carry the expected type fails the instruction closed.
-
-**push-vlad-signature**
-: The instruction carries no argument fields. The run pushes the VLAD's
-own combined signature — the container-internal identity commit
-`check-combined-signature` verifies — into the run's data, and the
-pushed values carry to-be-verified data only.
-
-**check-combined-signature**
-: The argument field is one key id, and the key id MUST be a
-`public:<n>` public-input id of the running container's public-input
-block. The check verifies the pushed combined signature: its embedded
-message MUST be non-empty and MUST equal the executing container's
-canonical verifier-container bytes byte for byte, and the check fails
-closed on the comparison. The signature verifies under the key the key
-id resolves to, and that key comes from the public-input block, never
-from the deposits.
-
-**check-detached-signature**
-: The argument field is one key id with the same public-input rule as
-`check-combined-signature`. The check verifies the pushed detached
-signature over the squeeze the run's own `challenge` step recorded
-earlier in the program: its embedded message MUST be empty, and an
-embedded message rejects.
-
-**and**
-: The argument fields are two step references, each the zero-based
-position of a check step earlier in the same program. The `and` step
-succeeds only when both referenced checks succeeded in this run, and a
-verifier program that composes the zoo checks ends in one `and` or `or`
-verdict.
-
-**or**
-: The argument fields are two step references, each the zero-based
-position of a check step earlier in the same program. The `or` step
-executes both referenced checks and succeeds when either one succeeded in
-this run. A check that failed after consuming a pushed value returns it,
-so both branches try the same material, and the check count the run
-consumed is the count of its failed checks. The step follows the `and`
-verdict role: a verifier program that composes the zoo checks ends in one
-connective verdict.
-
-The role split of a pairing is the [Multi-Transcript Specification][12]
-(0.2.0)'s: the prover program of a pairing carries `push` steps only
-and records the deposit table, and the verifier program carries `open`,
-the absorb and challenge steps it re-traces, and the checks above. The
-verifier run squeezes its challenges only from its own re-traced
-history. The full instruction table, the caps that bound a program and
-its run, and the public-input block rules are the
-[Multi-Transcript Specification][12] (0.2.0)'s.
-
-### [Unlock Containers](#unlock-containers)
-
-The unlock container of an entry is an explicit prover multiproof
-container: its statement binds the author's public key, the
-position-derived freshness of the pending entry, and the subject identity
-the event's actor claims, and its family payload frames the pairing's
-push-only prover program. The entry's proof material itself travels in
-the entry's proofs map at the `/proofs/entry/` name. The unlocking entry
-references the proof and the other entry values to provide a solution to
-one of the governing lock containers of the current head entry of the
-provenance log: the push-only prover program pushes the proof material
-and absorbs the entry values the paired verifier program's checks
-consume. By convention, when the pairing of the proposed new
-entry runs, the run context resolves the pending entry's values through
-the following key paths:
-
-```
-─┬─"/"
- ├─┬─ "entry/"
- │  ╰─┬─ "version"
- │    ├─ "vlad"
- │    ├─ "prev"
- │    ├─ "lipmaa"
- │    ├─ "seqno"
- │    ├─ "ops"
- │    ╰─ "unlock"
- ├─┬─ "locks/"
- │  ╰─ "<n>"
- ╰─┬─ "proofs/"
-    ╰─ "<name>"
+```rust
+pub type Multiproof = multi_proof::Multiproof<Purpose, Family>;
 ```
 
-The `/entry/` paths carry the pending entry's fields: the `/entry/` branch
-itself carries the entry's canonical bytes with the proofs map cleared, the
-field paths carry
-each field's canonical encoding, and `/entry/lock` is deliberately not
-exposed — the lock containers' framed programs are what a pairing runs,
-not bytes a program resolves. The proofs are accessed via dynamic
-`/proofs/<name>` paths, the named proofs of the entry's proofs map. The
-`/locks/<n>` paths are the resolvable view on the entry's lock list: the
-value of `/locks/<n>` is the canonical byte encoding of the entry's lock
-at position `n`, and a position the entry's lock list does not carry
-fails the resolution closed.
+The purpose and the family encode as their varuint id. Any other id
+rejects at decode.
 
-An example unlock container for authorizing a verifier program that
-closes with a `check-signature` check looks like this, in shape. The
-governing lock container frames the pairing's verifier program, and the
-unlock container carries the pairing's prover program: a push-only
-program whose steps deposit the values the pairing carries — the
-author's claim values and the entry values the pairing binds through the
-`/entry/` key paths above — into the deposit table. The deposit table,
-not a parameter stack, is the only state the paired verifier program
-opens.
+### [Locks](#locks)
 
-In the canonical pairing, the `sign-message` squeeze the verifier run
-squeezes from its own re-traced absorb history is the challenge the
-unlock container's proof material signs: the proof material verifies
-against the signature key the log state publishes at the run's anchor
-key path, and the freshness derivation binds the evidence to the pending
-entry's position — the position values and the proposal content, the
-entry's `ops` region of [Multiproof Evidence](#multiproof-evidence),
-never the entry's own container bytes. The unlock statement therefore
-carries no dependence on the entry's container regions: a builder
-composes the pending position from the entry's ops, mints the unlock
-evidence over that position, and builds the entry around the unlock, and
-no value the freshness binds changes in that composition.
+A lock is a verifier `Multiproof`. Its transcript pushes the proof data and
+the public keys through references, and then it runs the checks.
 
-### [Lock Containers](#lock-containers)
+1. A lock MUST have the verifier role. A prover container used as a lock
+   rejects the entry.
+2. A prover never runs during verification. A prover runs only in the
+   producer, when the producer builds an entry.
+3. The proof data lives in the proofs map of the proposed entry. A lock
+   reads it through a `/proofs/` reference.
+4. A lock comes from the log, never from proof data. The producer of the
+   next entry cannot choose the transcript that checks it.
+5. A node binds a lock through its lock address. The lock address is the
+   content address of the canonical bytes of the lock.
 
-A lock container is a verifier multiproof container the entry's lock list
-carries. Its family payload frames the verifier program the pairing runs,
-and its program's verdict is the success value its run reports.
+### [Locks in an Entry](#locks-in-an-entry)
 
-Every entry has a list of key-paths and the associated lock containers that are
-used to validate events with mutations to those parts of the key-value pair
-store. The path column of the list is the key path each container's
-`context` attribute names; a container that names no key path, or names the
-root path, is a root lock container. Below is an example of what the
-list of lock containers looks like:
+`Entry.locks` carries exactly the locks that the entry evaluates. These are:
 
-```json
-"locks": [
-  [ "/", "<root lock container>" ],
-  [ "/delegated/mike/", "<mike lock container>"],
-  [ "/delegated/walker/", "<walker lock container>"],
-  [ "/delegated/dave/", "<dave lock container>"],
-]
+1. the entry-authorization lock: the committed `/entry` lock. A genesis
+   entry has no committed `/entry` lock. It runs the genesis lock of the
+   VLAD, which the VLAD carries, so `Entry.locks` does not carry it
+2. the leaf lock of each key-publishing op, which is the lock bound to its
+   name-path in the proposed state
+
+These rules apply:
+
+- Each lock appears once in `Entry.locks`, even when several nodes bind
+  it.
+- The content address of each carried lock MUST match the lock address that
+  selects it.
+- A missing evaluated lock rejects the entry.
+- An extra lock, which the entry does not evaluate, rejects the entry.
+- A binding can reference a lock that the entry does not carry. That lock
+  becomes necessary only when a later entry publishes a key at that
+  name-path.
+- A lock that no node binds stops being part of the active set of the log.
+
+The genesis entry runs the genesis lock of the VLAD, which is
+`vlad.message()`. The VLAD carries that lock, so `Entry.locks` does not
+carry it.
+
+### [Reference Names](#reference-names)
+
+`provenance-log` has three `Context` implementations, one for each
+validation kind. The three implementations share one interpreter:
+
+| Validation kind | Lock that runs | Context names that it binds |
+|-----------------|----------------|-----------------------------|
+| Genesis validation | the genesis lock of the VLAD | `/ctx/vlad/multisig`, `/ctx/container` |
+| Entry validation | the `/entry` lock | none |
+| Key-publication validation | the leaf lock of a key-publishing op | `/ctx/proposed/<path>`, `/ctx/entry/body` |
+
+Each `Context` resolves these reference names:
+
+- **A plain name-path of a user node**, such as `/keys/primary`, resolves
+  against the committed state. An entry cannot replace the key that
+  authorizes it.
+- **The reserved files** `/version`, `/vlad`, `/prev`, `/lipmaa`, and
+  `/seqno` resolve to the fields of the proposed entry.
+- **The reserved folders** `/ops`, `/locks`, and `/proofs` hold the ops, the
+  locks, and the proof data of the proposed entry.
+- **`/entry`** is the virtual value of the reserved `/entry` file. It is the
+  serialized proposed entry, except `/proofs/entry`.
+- **`/proofs/<name>`** is one proof data value of the proposed entry.
+- **`/proofs/entry`** is the entry-authorization proof data.
+- **A folder** resolves to the canonical folder read of
+  [Nodes](#nodes): a varuint count, then each child name-path as varbytes.
+
+The Context names resolve only in the validation kind that binds them:
+
+- **`/ctx/vlad/multisig`** is the inner Multisig of the log's VLAD.
+- **`/ctx/container`** is the canonical bytes of the executing container.
+- **`/ctx/proposed/<path>`** resolves `<path>` against the proposed state.
+- **`/ctx/entry/body`** is the proposed entry without its proofs map. A
+  key-publication transcript absorbs it, because `/entry` holds the
+  key-publication proof itself.
+
+Key-publication validation also resolves two relative names:
+
+- **`key`** resolves to `/ctx/proposed<context path>`.
+- **`proof`** resolves to `/proofs<context path>`.
+
+The committed-state rule:
+
+- A plain name-path resolves against the committed state. The proposed
+  entry cannot change the value that a plain name-path gives. An entry that
+  replaces `/keys/primary` is therefore still checked against the old
+  `/keys/primary`.
+- A `/ctx/proposed/<path>` name resolves against the proposed state. A
+  transcript reads a user node of the proposed state only through this
+  explicit name.
+
+The relative names `key` and `proof` use the context path of the run. The
+run of a key-publishing leaf lock sets the context path to the name-path of
+the published key. For example, with the context path `/keys/primary`,
+`key` resolves to `/ctx/proposed/keys/primary` and `proof` resolves to
+`/proofs/keys/primary`.
+
+A name that does not resolve is an evaluation error. A Context name that
+the running validation kind does not bind does not resolve. It never resolves to
+empty bytes.
+
+### [Evaluation Rules](#evaluation-rules)
+
+Each provenance-log `Context` runs the commands of a transcript in order:
+
+1. A command error or a stack violation is an evaluation error.
+2. A failed plain check pushes `Failed` and increments the check count.
+   The run continues.
+3. A passed plain check pushes `Success(count)` and stops the run. `count`
+   is the check count before the pass.
+4. A failed verify form is an evaluation error.
+5. A passed verify form pushes nothing. The run continues.
+6. A check count above 256 is an evaluation error.
+
+A run returns one of two outcomes:
+
+- A verifier run returns `Verified(Option<CheckCount>)`. The value is
+  `Some(count)` when the run stops with `Success(count)`. The value is
+  `None` when the run ends without a pass. A lock passes only when the
+  value is `Some`.
+- A prover run returns `Proof(bytes)`. `bytes` is the single final value on
+  the stack.
+
+Each run has its own sponge. The sponge domain is the octets
+`b"provenance-log/multiproof-v1"`. The sponge uses the active sponge mode
+of the build: Keccak-f1600 by default, SHAKE256 under `fips`. A proof
+verifies only in the mode that made it.
+
+A stateful key, such as a Lamport-Merkle key, advances when it signs. The
+provider persists the advanced key before it releases the signature. The
+advance stays persisted when a later command of the run fails.
+
+### [Build Order of an Entry](#build-order-of-an-entry)
+
+A producer builds an entry in this order:
+
+1. Stage the entry body: the version, the VLAD, the links, the sequence
+   number, the ops, and the locks that the entry evaluates. The proofs map
+   is empty.
+2. For each key-publishing op, run the prover that matches its leaf lock,
+   with the name-path of the op as the context path. Store its proof data at
+   `/proofs<path>`. The canonical key-publication prover absorbs
+   `/ctx/entry/body` and `key`.
+3. Run the entry-authorization prover. It absorbs `/entry`, which is the
+   whole entry except `/proofs/entry`. Store its proof data at
+   `/proofs/entry`.
+
+The entry-authorization proof absorbs `/entry`, so it covers every
+key-publication proof. The erasure of one key-publication proof fails the
+leaf lock run and the entry-authorization run.
+
+### [Canonical Prover and Verifier Pairs](#canonical-prover-and-verifier-pairs)
+
+Each canonical verifier has a canonical prover. Both are constants of
+`provenance-log`. The prover repeats the absorb and squeeze commands of its
+verifier, and then signs. Both runs derive the same challenge, because both
+absorb the same values under the same labels.
+
+The listings use these conventions:
+
+- Each public value has an index. A bytes value shows its octets as a
+  string, for example `"entry"`. A reference shows its name.
+- `0x40` is the canonical varuint of 64, the squeeze length. Each canonical
+  challenge is therefore 64 bytes long.
+- The comment after each command shows the stack. The top is on the right.
+
+#### [The Genesis Lock](#the-genesis-lock)
+
+The genesis lock is the message of the VLAD. It authorizes the genesis
+entry. Its purpose is `EventAuthorization`, and its family is `Signature`.
+It holds two checks.
+
+```text
+public values:
+  0  reference  /ctx/vlad/multisig
+  1  reference  /ctx/container
+  2  bytes      <ephemeral public key>
+  3  reference  /proofs/entry
+  4  bytes      "entry"
+  5  reference  /entry
+  6  bytes      "sign-message"
+  7  bytes      0x40
+
+transcript:
+  push(0)                            # vlad
+  push(1)                            # vlad container
+  push(2)                            # vlad container key
+  check_combined_signature_verify    # (empty)
+  push(3)                            # sig
+  push(4)                            # sig "entry"
+  push(5)                            # sig "entry" entry
+  absorb                             # sig
+  push(6)                            # sig "sign-message"
+  push(7)                            # sig "sign-message" 0x40
+  squeeze                            # sig ch
+  push(2)                            # sig ch key
+  check_detached_signature           # Success(0) or Failed
 ```
 
-The executor exposes a number of cryptographic operations to the programs
-the lock containers frame, outlined above. To ensure maximum safety,
-no program run has direct access to any of the data in events or the key-value
-pair store. Instead, the run's instructions take data ids as references to
-data, and the values the executor resolves from the run context are the only
-data a run sees. You've already seen in the examples above how the programs
-resolve their state keys through the run context.
+1. `check_combined_signature_verify` checks the VLAD. The provider
+   confirms three facts:
+   - The embedded message equals `/ctx/container` byte for byte.
+   - The signer codec is on the ephemeral allowlist.
+   - The leaf index is recorded for the run.
+2. `check_detached_signature` checks the genesis proof over the challenge.
+   The provider rejects a leaf index that equals the VLAD leaf index.
+3. A genesis entry with a valid proof passes with `Success(0)`.
 
-Each lock container has a key-path that it governs and there may be multiple
-lock containers for each key-path that get executed in the order in which they
-are listed in the log event's lock containers list. If a branch contains
-branches/leaves that do not have a lock container associated with them then the
-parent branch lock container also governs them and validates any subsequent
-events that mutate those parts of the key-value store. A container whose
-`context` attribute names a branch binds only the proposals that publish on
-that branch; a container that names none, or names the root path, is a
-candidate root container the pairing runs against every proposal.
+The genesis prover absorbs the same value, squeezes, and runs `sign` under
+the ephemeral handle:
 
-When a pairing of the proposed event runs, the record it binds names the
-published path — the key-path the entry's mutations modify — and the
-run context resolves its data ids against the log's root branch: the
-program's ids are the key-paths without their root separator, so one
-state key path serves every entry the log replays.
+```text
+public values:
+  0  bytes      "entry"
+  1  reference  /entry
+  2  bytes      "sign-message"
+  3  bytes      0x40
+  4  bytes      <ephemeral key handle>
 
-#### [The Affected Key Paths](#the-affected-key-paths)
-
-Every mutation `op` of a proposed event contributes its key path to the
-entry's affected paths: an `update` stores the value
-at the path, a `delete` removes it, and a `noop` touches the path without
-storing one so the authorization containers evaluate the policy that
-governs it. Each affected path demands its own authorization evidence,
-which is how a `noop` tightens the proof a proposal needs:
-
-As an example let us assume the proposed event has the following `op` entries:
-
-```json
-"ops": [
-    { "update": [ "/forks/001/foo", { "str": [ "bar" ] } ] },
-    { "update": [ "/forks/001/move", { "str": [ "zig" ] } ] },
-]
+transcript:
+  push(0) push(1) absorb
+  push(2) push(3) squeeze            # ch
+  push(4)                            # ch handle
+  sign                               # sig
 ```
 
-The affected paths of the proposal are `"/forks/001/foo"` and
-`"/forks/001/move"`, and the authorization evidence the proposal carries
-names each path through its `context` attribute. The proposal's evidence
-rides the delegation structure under `"/forks/"`, and the governing lock
-container that validates the proposal is the one that governs the paths
-it publishes.
+#### [The Standing Entry-Authorization Lock](#the-standing-entry-authorization-lock)
 
-Now, assume the set of mutation `op` values in the proposed event is
-the following:
+The genesis entry binds the standing entry-authorization lock to `/entry`.
+It authorizes every entry after the genesis until an entry changes the
+`/entry` lock. Its purpose is `EventAuthorization`, and its family is
+`Signature`. It holds two checks.
 
-```json
-"ops": [
-    { "update": [ "/forks/001/foo", { "str": [ "bar" ] } ] },
-    { "noop": [ "/forks/" ] },
-    { "update": [ "/forks/001/move", { "str": [ "zig" ] } ] },
-]
+```text
+public values:
+  0  reference  /proofs/entry
+  1  bytes      "entry"
+  2  reference  /entry
+  3  bytes      "sign-message"
+  4  bytes      0x40
+  5  reference  /keys/recovery
+  6  reference  /keys/primary
+
+transcript:
+  push(0)                            # sig
+  push(1) push(2) absorb             # sig
+  push(3) push(4) squeeze            # sig ch
+  over                               # sig ch sig
+  over                               # sig ch sig ch
+  push(5)                            # sig ch sig ch recovery
+  check_detached_signature           # sig ch Success(0), or sig ch Failed
+  pop                                # sig ch
+  push(6)                            # sig ch primary
+  check_detached_signature           # Success(1), or Failed
 ```
 
-The affected paths now include `"/forks/"` because of the `noop` mutation
-value. This demonstrates the use of the `noop` to "widen" the authorization
-duty of the proposed events: the proposal now carries one authorization
-evidence for `"/forks/"` as well, under the lock container that governs
-it. NOTE: the `noop` operation is only useful for widening the affected
-path set of the proposed event and cannot shrink it. This effectively
-elevates the level of proof required to make the proposed event valid,
-assuming that the closer to the root key-path the affected set gets, the
-closer to the owner—and thus less delegated—the proof capabilities get.
-The entry's context — the longest common branch key-path of its `ops` —
-stays the structural summary of the affected set.
+1. A proof under the recovery threshold key passes the first check. The
+   run stops with `Success(0)`.
+2. A proof under the primary key fails the first check. The run pops
+   `Failed`, pushes the primary key, and passes the second check with
+   `Success(1)`.
+3. A proof under neither key fails both checks. The run ends with
+   `Verified(None)`, and the lock does not pass.
 
-#### [Lock Container Execution Order](#lock-container-execution-order)
+`/keys/recovery` and `/keys/primary` are plain name-paths, so they resolve
+against the committed state. An entry that writes a new primary key is
+checked against the old one.
 
-Here is another example to clarify which lock containers get executed and in
-which order. Assume you have a key-path structure like the following:
+The prover absorbs the same value, squeezes, and runs `sign` under the
+event-signer handle. The producer's provider maps that handle to the key
+it holds: the primary key, or the recovery threshold key.
 
-```
-─┬─ "/"
- ╰─┬─ "tpubkey"
-   ├─ "pubkey"
-   ├─ "hash"
-   ╰─┬─ "delegated/"
-     ├─┬─ "mike/"
-     │ ╰─── "endpoint"
-     ├─┬─ "walker/"
-     │ ╰─── "peerid"
-     ╰─┬─  "dave/"
-       ╰─── "endpoint"
-```
+```text
+public values:
+  0  bytes      "entry"
+  1  reference  /entry
+  2  bytes      "sign-message"
+  3  bytes      0x40
+  4  bytes      <event-signer handle>
 
-And also assume the current entry has the following list of lock containers
-associated with each key-path:
-
-```json
-[
-  [ "/", "<root lock container>" ],
-  [ "/delegated/mike/", "<mike lock container>"],
-  [ "/delegated/walker/", "<walker lock container>"],
-  [ "/delegated/dave/", "<dave lock container>"],
-]
+transcript:
+  push(0) push(1) absorb
+  push(2) push(3) squeeze            # ch
+  push(4)                            # ch handle
+  sign                               # sig
 ```
 
-If a proposed entry only contains an `op` to `update("/foo")` then the only
-lock container whose pairing gets run is the one associated with the `"/"`
-key-path because `"/foo"` is in the `"/"` branch. The run context in that
-case resolves the program's ids at the paths the `"/"` branch carries.
+#### [The Key-Publication Lock](#the-key-publication-lock)
 
-If the proposed entry only contains an `op` to
-`update("/delegated/mike/endpoint")` then the pairing of the lock container
-for `"/"` runs first, and if
-it fails then the pairing of the lock container for `"/delegated/mike/"` runs because
-`"/delegated/mike/endpoint"` is in the `"/delegated/mike/"` branch. In both cases
-the run context resolves the same absolute state paths, and the
-`"/delegated/mike/"` container's context attribute binds the pending
-record's published path.
+The key-publication lock checks possession of one published key. A
+key-publishing leaf binds it. Its purpose is `KeyPublication`, and its
+family is `Signature`. It holds one check. The verification of an entry
+runs it with the name-path of the published key as the context path.
 
-Lock containers associated with branches closer to the root branch execute first
-and if they succeed, no further lock containers are executed. This allows lock
-containers closer to the root branch to override the lock containers closer to the
-leaves; as it should be. If the provenance log owner wishes to override an
-update made to a delegated branch/leaf, their evidence takes precedence as long as
-it causes a lock container closer to the root branch to succeed. So in this
-example, the proposed next entry with evidence that satisfies the `"/"` branch
-lock container will take precedence over a proposed next entry with evidence that
-only satisfies the `"/delegated/mike/"` lock container.
+```text
+public values:
+  0  reference  proof
+  1  bytes      "entry"
+  2  reference  /ctx/entry/body
+  3  bytes      "key"
+  4  reference  key
+  5  bytes      "sign-message"
+  6  bytes      0x40
 
-#### [Example Lock Container](#example-lock-container)
-
-Assume that applying the mutation ops from foot (i.e. first event) to head
-(i.e. most recent) creates the following key-value store state:
-
-```
-─┬─ "/"
- ╰─┬─ "keys/"
-   ╰─── "primary"
+transcript:
+  push(0)                            # sig
+  push(1) push(2) absorb             # sig
+  push(3) push(4) absorb             # sig
+  push(5) push(6) squeeze            # sig ch
+  push(4)                            # sig ch key
+  check_detached_signature           # Success(0) or Failed
 ```
 
-A lock container may reference the value of the signature key through the
-verifier program its family payload frames. The program over the
-`"/keys/primary"` state key carries this shape — the canonical lock program
-of the reference implementation, with the id the check resolves:
+The key-publication prover absorbs the same values, squeezes, and runs
+`sign` under the handle of the published key:
 
-1. `open` — the deposit table the paired prover run deposited, which
-   the run loads fail-closed as its first instruction;
-2. `check-freshness` — the position-derived freshness of the pending
-   record;
-3. `check-path` — the subject, position, and context bindings of the
-   evidence;
-4. `check-key` — the publication binding of the evidence;
-5. the canonical labeled `absorb` steps — the fourteen labeled steps of
-   the statement derivation, whose values the run context resolves and
-   the program order fixes;
-6. `challenge` — the `sign-message`-labeled squeeze of 32 octets from
-   the absorb history the run re-traced;
-7. `push-proof` — the expected type `multisig`, and the `/proofs/entry/`
-   name: the Multisig material the entry attaches over the challenge;
-8. `check-signature` — the key id `keys/primary` and the `sign-message`
-   label: the pushed Multisig material verifies against the signature
-   key the log state publishes at `/keys/primary`, over the
-   `sign-message` squeeze step 6 recorded.
+```text
+public values:
+  0  bytes      "entry"
+  1  reference  /ctx/entry/body
+  2  bytes      "key"
+  3  reference  key
+  4  bytes      "sign-message"
+  5  bytes      0x40
+  6  bytes      <published key handle>
 
-Since lock containers are associated with a key-path which specifies when/if it is
-executed, the above program will always reference the signature key associated
-with the `/keys/primary` state key regardless of which key-path the container
-is associated with because it anchors an absolute key-path. The same
-constructor anchors the program over any state key instead:
-
-This program could be carried by the `"/"`-governing container or by a
-path-scoped companion such as a container whose context names `"/foo/"`.
-In the latter case, the pairing binds the pending record's published path
-to `"/foo/"`, and the check resolves the signature key the state publishes
-at the anchor key path. This is handy for use in delegation
-which is explained further down in this document.
-
-The `check-signature` check above resolves the
-key-path referencing the public key to use from the run context. The
-check expects the proof material of the unlock container to carry one
-[Multi-Sig][6] encoded
-digital signature of the same kind as the public key. It checks the
-signature over the `sign-message` squeeze the run's own `challenge`
-step squeezes from its re-traced absorb history, and if the signature
-is valid, the check succeeds and the run reports its verdict.
-
-The state key the check resolves to backs one more rule, the three-way
-key equality of the standing locks: the value the state key publishes,
-the `public-key` attribute the evidence carries, and the key a
-public-input pin of the program declares — when the program carries the
-pin — MUST equal byte for byte, and any mismatch of the three rejects
-the run fail-closed. A state key that publishes no value fails the
-check closed.
-
-Lock containers may themselves frame programs that carry several ordered
-checks standing in for logical "and" and "or" combinations of the check
-chains the earlier versions of this specification carried. In those cases,
-precedence is established by the "check counter". The check counter starts
-at zero and is incremented every time a check instruction runs and fails.
-A failed check also returns any pushed value it consumed, so a later check
-of the same program can try the same material. The check count of the run
-that accepts a proposed entry is the count of its failed checks, and it is
-one input of [Resolving Competing Entries](#resolving-competing-entries),
-the ordered rule that resolves a conflict between competing proposed
-entries; the count alone
-no longer decides that conflict.
-
-The explicit check steps give the ladder its shape. A verifier program
-that closes with an `or` verdict whose referenced checks run the
-threshold-verified material first, then the single-signer-verified
-material, admits the entry's evidence in the `or` order: a run whose
-material verifies under the threshold check reports count 0, a run whose
-threshold check fails and whose material verifies under the single-signer
-check reports count 1, and a run whose material verifies under neither
-check rejects closed. If there are two competing entries and one provides
-a valid threshold proof and the other provides a valid single-signer
-proof, the one with the threshold proof takes precedence over the one with
-the single-signer proof because the check count is lower for the entry
-with the threshold proof.
-
-In the case where competing entries satisfy the same lock container with the
-same check count, the tie no longer resolves through the entries' context
-key-paths or through any content identifier:
-[Resolving Competing Entries](#resolving-competing-entries) resolves it
-through the dominant run's governing lock container key path, then through
-the proof class of the evidence, then through the canonically lower declared
-public key, and then through the later consumed one-time state position. The
-rule terminates for any set of competitors, so resolving a tie no longer
-depends on entry creators' proof choices.
-
-#### [Delegation](#delegation)
-
-The lock container mechanism is designed to support delegation. By adding
-lock containers associated with branches/leaves whose framed programs can
-be satisfied by evidence generated by 3rd parties, the owner of a log is
-delegating the management of those branches/leaves to those people/services.
-The precedence and check counter mechanism is designed to resolve any
-conflicts between competing entries, giving a hierarchy of who can override
-whom when updating a log.
-
-In the example from above, let us assume we have the following:
-
-```
-─┬─ "/"
- ╰─┬─ "tpubkey"
-   ├─ "pubkey"
-   ├─ "hash"
-   ╰─┬─ "delegated/"
-     ├─┬─ "mike/"
-     │ ├─── "pubkey"
-     │ ╰─── "endpoint"
-     ╰─┬─ "walker/"
-       ├─── "pubkey"
-       ╰─── "peerid"
-
+transcript:
+  push(0) push(1) absorb
+  push(2) push(3) absorb
+  push(4) push(5) squeeze            # ch
+  push(6)                            # ch handle
+  sign                               # sig
 ```
 
-And also assume the current entry has the following list of lock containers
-associated with each key-path:
+A key that cannot sign, such as an ML-KEM key, proves possession with the
+`Mpcith` family and `check_mpcith`. The listings above show the `Signature`
+family only.
 
-```json
-[
-  [ "/", "<root lock container>" ],
-  [ "/delegated/mike/", "<mike lock container>"],
-  [ "/delegated/walker/", "<walker lock container>"],
-]
-```
+#### [Lock Rules](#lock-rules)
 
-Each delegated branch's lock container frames the same canonical program
-shape as the root container, anchored over the branch's absolute key path:
-the delegated branch locks its own key through the same constructor over
-the branch's absolute path, and the lock's statement names the branch it
-governs through its `context` attribute. The program's `check-signature`
-carries the key id `delegated/mike/pubkey`, the state key path without its
-root separator, so the pairing resolves the same absolute path in every
-branch a delegated entry carries and Mike's evidence satisfies the check
-with the key the branch publishes.
+`provenance-log` enforces these rules on every lock that an entry
+evaluates:
 
-If Mike wished to update the value associated with the
-`"/delegated/mike/endpoint"`, he would create a new Entry with a single `op`:
+1. A lock MUST be a verifier container.
+2. An `EventAuthorization` lock MUST hold two or more check commands. A
+   plain check and a verify form each count as one check command.
+3. The leaf lock of a key-publishing op MUST have the purpose
+   `KeyPublication`.
+4. A prover never runs during verification.
 
-```json
-"ops": [
-    { "update": [ "/delegated/mike/endpoint", { "str": [ "https://cryptid.tech" ] } ] },
-]
-```
+An entry that breaks a lock rule rejects with a named error.
 
-When validating his proposed entry for my log, first the pairing of the
-`"/"` lock container would run and it would fail because Mike does not
-possess the capability of creating evidence (e.g. a signature over the
-recorded `sign-message` challenge) for his entry that satisfies the `"/"`
-lock container. After that fails, the pairing of the lock container that
-names the `"/delegated/mike/"` branch executes, and its published path
-binding accepts the proposal. If Mike's unlock container's proof material
-is digitally signed with the secret key that is associated with the public
-key value stored under `"/delegated/mike/pubkey"` then the entry validates
-and is accepted.
+### [Verification of an Entry](#verification-of-an-entry)
 
-If Walker wanted to update the value associated with
-`"/delegated/walker/peerid"` then he would also create a new proposed event
-and sign his unlock container's proof material with the key pair associated
-with the public key stored under `"/delegated/walker/pubkey"`, and the same
-program shape anchored at `delegated/walker/pubkey` — the
-`"/delegated/walker/"` container — works for him because its `context`
-attribute names the branch his entry publishes on.
+A site builds the committed state from the ops of each accepted entry, from
+the foot to the head. It builds the proposed state from a copy of the
+committed state and the ops of the proposed entry. Then it verifies the
+proposed entry in this order:
 
-#### [Forced recovery using precedence](#forced-recovery-using-precedence)
+1. **Run the entry-authorization lock.** Entry validation runs the
+   `/entry` lock of the committed state. For a genesis entry, genesis
+   validation runs the genesis lock of the VLAD. A proposal that changes the `/entry` lock is checked by
+   the old lock. The run MUST return `Success(count)`. The count ranks
+   competing entries.
+2. **Run the key-publishing leaf locks.** For each key-publishing op,
+   key-publication validation runs the lock bound to its leaf name-path in
+   the proposed state. The context
+   path is the leaf name-path. The run MUST return `Success`.
+3. **Check the locks.** `Entry.locks` MUST hold exactly the evaluated
+   locks, as [Locks in an Entry](#locks-in-an-entry) defines. Each content
+   address MUST match.
+4. **Apply the ops.** Apply the ops by the rules of [Mutation
+   Operations](#mutation-operations) and [The Reserved
+   Nodes](#the-reserved-nodes).
 
-The purpose of the precedence is to create lock containers with the hardest
-to hack and most secure checks as the top precedences with less secure
-checks having lower precedence. Today, the most secure kind of check is a
-threshold proof generated through the cooperation of multiple independent
-people/services using a quantum-resistant one-time signature schemes such as a
-threshold Lamport signature. The winner ladder of
-[Resolving Competing Entries](#resolving-competing-entries) keeps this order
-for evidence classes: the `threshold` proof class outranks the
-`single-signer` class, and the standing root program runs the threshold
-check first in its ladder. When a root program orders a threshold check
-ahead of a single-signer check, then if a signing
-capability is compromised and the attacker creates a new entry using a
-single-signer proof, the rightful owner of the log can then create a
-competing entry with the same sequence number using a threshold proof. The
-log "protocol" demands that the higher precedence entry to be chosen as the
-next valid entry and not the one created by the attacker who does not command
-the log's threshold set.
+Each lock run evaluates as a verifier over an empty stack, with a fresh
+sponge and a check count of zero. A failure at any step rejects the entry
+and leaves the log unchanged. The site commits the entry only after every
+step passes.
 
-Most importantly, if a public key pair is compromised and an attacker attempts
-a takeover by creating an entry using a signature proof, the rightful owner can
-then contact their friends—or a threshold recovery service—and have them create
-a threshold signature over a new entry that takes precedence over the
-attacker's entry. The new entry with the threshold signature can then contain a
-key rotation and key revocation mutation for the virtual key-value store
-marking the compromised key as revoked as well as establishing a new valid
-public keypair all without breaking the chain of trust in the log.
+No root-to-leaf chain of locks runs. The entry authorization covers the
+metadata, the ops, the locks, and the key-publication proofs. An op that
+publishes no key therefore needs no op lock.
 
-You can think of this recovery scenario as a digital "social recovery" where
-your friends collaborate to generate the threshold signature to recover your
-control over your log. This can be applied in a number of real-world scenarios
-such as board control over a corporation's identity log, heirs collaborating
-with the deceased's counsel to take over the deceased's logs, or even parents
-co-signing with their minor children to update the children's log for some
-reason.
-
-One especially useful application is empowering maintainers of a Git repository
-with full identity and access management (IAM) capabilities. By requiring that
-the `"/"` branch lock container's framed program carry a `check-signature`
-threshold check over the `maintainers` threshold public key as the highest
-precedence, then the threshold group associated
-with the "maintainers" threshold public key has full control over every
-key-value pair in the provenance log. Maintainers can force rotate to a new
-signing key for a contributor to recover to a known-good key. They can also
-force rotate a contributor's signing key to NULL and remove their ability to
-contribute to the repository. They can delegate branches and leaves in
-contributors' provenance logs to enable a repository-wide service to update the
-contributors' logs as needed. In short, a design like this gives the
-maintainers of the repository full control over the IAM for contributors to the
-repository all without a centralized server/service such as Github or Gitlab.
-
-#### [The Root Lock Container](#the-root-lock-container)
-
-The root key path `"/"` carries exactly one multiproof verifier container,
-and the framed program of that container is the root program: the
-authorization program whose checks the explicit steps run in their fixed
-program order. The canonical root program of
-[The Standing Root Authorization Program](#the-standing-root-authorization-program)
-closes with the two-check `or` ladder:
-
-1. The threshold authorization check runs first. The material it verifies
-   proves possession of `t` shares of the log's threshold set, such as the
-   threshold recovery signature of the social recovery above, and it
-   verifies under the threshold public key the program's public-input
-   block pins.
-2. The single-key authorization check runs second. The material it
-   verifies proves possession of the log's active single-signer key, and
-   it verifies under the single-signer public key the block pins.
-3. Further checks may follow at later program positions. A deployed root
-   program MAY order threshold evidence per signer set: each signer set
-   of a log — a faction — gets a check position of its own, and the
-   earlier position outranks the later one in the winner rules of
-   [Resolving Competing Entries](#resolving-competing-entries).
-
-The run reports its verdict with the consumed check count as the verdict
-value: the count of the run's failed checks is the check position the
-winner rules compare, so a run whose material satisfies the first check
-of the ladder reports count 0, and a run whose material satisfies a later
-check reports the count of the checks that failed before it.
-
-Genesis installs the root program. The two genesis classes the acceptance
-gate authorizes — the log-foot entry under the VLAD first lock, and the
-fork-child genesis under the parent governing container — both carry the
-standing lock set. The log-foot genesis's first lock is the
-canonical genesis verifier container the VLAD signs, the fork-child
-genesis keeps its parent governing container as the first lock its VLAD
-carries, and both classes seed `Log.first_lock` from `vlad.message()`.
-A proposal that changes the lock structure of the `"/"`
-key path carries the new structure in the locks its entry presents,
-and the installation detection compares the framed program
-bytes of the root lock: a root lock whose framed program
-differs from the program the entry's locks replace installs
-its own structure. A proposal
-whose root lock frames no program, or whose framed program fails to
-decode, rejects with a named root-pattern error.
-
-The standing root lock program anchors the two key paths the log state
-stands on: its threshold check verifies under the public-input pin that
-equals the published `/keys/recovery` value, the log's threshold set, and
-its single-key check verifies under the pin that equals the published
-`/keys/primary` value, the log's active signature key. The
-canonical genesis construction of
-[The Canonical Genesis Construction](#the-canonical-genesis-construction)
-installs both keys, and the anchor paths do not move through a rotation:
-a rotation entry publishes its successor key and its successor's
-possession proof, and the lock containers re-seal over the refreshed
-block on every authorized entry.
-
-The recovery tier is the threshold set the `/keys/recovery` anchor
-backs. The genesis ceremony backs the anchor with a real t-of-n Lamport
-threshold share set whose shares are real material in the holders'
-possession, and the threshold evidence a recovery entry verifies proves
-possession of `t` shares of that set. Each consumed share is a one-time
-leaf: the one-time guard of the [Multi-Proof Specification][11] (0.5.0)
-records the leaf index of every share a run consumes, the site persists
-that guard state, and an evidence whose share leaf is already recorded
-rejects the entry fail-closed.
-
-The material the standing program's checks verify consumes one-time
-state: every authorization a standing run verifies rides a scheme whose
-codec class carries the `one-time` property of the scheme-suite registry,
-so a governing run's verification consumes a one-time state position.
-
-#### [The Standing Root Authorization Program](#the-standing-root-authorization-program)
-
-The standing root authorization program is the canonical program the root
-key path carries. A deployment MAY frame a different root program; the
-canonical program is what the reference implementation frames when no
-other is supplied. Its public-input block carries nine values in index
-order: the canonical context prefix the statement rules pin, then the
-authorized entry's position set, then the two anchor keys.
-
-- `public:<0>` — the protocol label octets;
-- `public:<1>` — the protocol-version octets (the varuint encoding the
-  [Multi-Transcript Specification][12] (0.2.0)'s Protocol Context
-  defines);
-- `public:<2>` — the sponge-mode octets: the active sponge mode id's
-  varuint encoding;
-- `public:<3>` — the seqno of the entry the program authorizes, in its
-  canonical varuint encoding;
-- `public:<4>` — the entry's previous-entry link, in its canonical
-  multihash encoding;
-- `public:<5>` — the entry's lipmaa link, in its canonical multihash
-  encoding;
-- `public:<6>` — the log's genesis or foot link, in its canonical
-  multihash encoding; the genesis entry's own foot value is the empty
-  value, because the foot of the genesis entry is the entry's own hash;
-- `public:<7>` — the threshold recovery public key, the published
-  `/keys/recovery` value, in its canonical Multikey encoding;
-- `public:<8>` — the single-signer public key, the published
-  `/keys/primary` value, in its canonical Multikey encoding.
-
-The absorb list runs in canonical order: `public:<0>` through
-`public:<8>` in index order, then the vlad, then the published
-`/keys/recovery` value, then the published `/keys/primary` value, then
-`/entry/ops`, then the `/locks/<n>` values of the entry in index order,
-then the `/proofs/<name>` values in canonical name order except
-`/proofs/entry/`. The absorbed values bind the authorization to the
-whole lock set: every prover proof of the pairing is created by
-committing to the locks of the current entry, along with the other
-absorbed data, before the challenge that generates the proof data
-derives.
-
-The program runs its steps in order:
-
-1. `open` — the deposit table the paired prover run deposited, which the
-   run loads fail-closed as its first instruction;
-2. the absorb list of the block, the anchor keys, and the entry in the
-   canonical order above;
-3. `challenge` — the `sign-message` squeeze: the label is the UTF-8
-   octets of `sign-message` and the out-length is 32;
-4. `push-proof` — the run resolves the `/proofs/entry/` path and pushes
-   the authorization material into the run's data, bound to the
-   Multi-Sig type it names;
-5. `check-detached-signature` — the threshold check, whose key id is the
-   public-input id `public:<7>`: the material verifies under the
-   threshold public key over the recorded squeeze;
-6. `check-detached-signature` — the single-signer check, whose key id is
-   the public-input id `public:<8>`: the material verifies under the
-   single-signer public key over the same squeeze;
-7. `or` — the closing verdict whose two step references are the
-   positions of the two checks.
-
-A threshold-material entry succeeds at count 0: the threshold check
-succeeds and the single-signer check fails and returns the material. A
-single-signer entry succeeds at count 1: the threshold check fails,
-returns the material, and the single-signer check succeeds. An entry
-whose material satisfies neither check rejects closed.
-
-The lock containers that carry the program re-seal per authorized entry
-over the nine-value block: the framed program bytes stay stable across the
-entries, and the block values and the container attributes carry the
-authorized entry's own position set. A site that adopts the log pins the
-framed root program at first contact.
+A log MUST reject the null VLAD as its identifier.
 
 ### [Resolving Competing Entries](#resolving-competing-entries)
 
 Two or more proposed entries compete when they carry the same sequence
-number, the same previous-entry link, and the same lipmaa link: at most one
-of them becomes the log's next entry, and the competition resolves to
-exactly one winner. The rule below is the complete resolution algorithm.
+number, the same previous-entry link, and the same lipmaa link. At most
+one of them becomes the next entry of the log. The competition resolves to
+exactly one winner. `provenance-log` owns this rule.
 
-**The dominant run.** For each competitor that passed every step of
-[Validating a Proposed Entry](#validating-a-proposed-entry), the run that
-accepted it is its dominant run: in the root-first lock execution order of
-step 5, the first lock container run that succeeds. Each lock container run
-starts its check counter at zero, so a dominant run's count is the count of
-the succeeding run alone; the checks a failed run consumed do not carry
-into it. The dominant run identifies
-the governing lock container's key path and that run's check count.
+**The winning run.** For each competitor that passed every step of
+[Verification of an Entry](#verification-of-an-entry), the winning run is
+its entry-authorization run. All entry authorization runs at `/entry`, so
+each competitor has exactly one winning run.
 
 **The ladder.** Over the fully valid competitors, in order:
 
-1. The entry whose dominant run has the lower check count wins. The check
-   count is the dominant run's declared check position: the count of the
-   checks that failed before the succeeded check of the run's closing
-   verdict. A run whose material satisfies the first check of
-   the program's ladder reports
-   count 0, and a run whose material satisfies a later check reports the
-   count of the checks that failed before it, so a run whose material
-   satisfied an earlier check has the lower count.
-2. Competitors whose dominant runs carry equal check counts resolve by the
-   dominant run's governing lock container key path: the entry whose dominant
-   run ran under the key path closer to the root `"/"` branch wins. The rule
-   of the earlier versions compared the entries' context key-paths here; the
-   governing lock container's key path is the compared value now.
-3. Competitors that still resolve as equal resolve by the proof class the
-   scheme-suite registry of the [Multi-Proof Specification][11]
-   classifies: the entry whose evidence carries a `threshold` class proof
-   wins over an entry whose evidence carries only a `single-signer` class
-   proof.
-4. Competitors of equal proof class resolve by their declared public keys:
-   the entry whose evidence declares the canonically lower public key
-   wins. The evidence's claims carry the declared key, so the compared
-   bytes are content-determined and arrive in one canonical form. No rung
-   compares the entries' own content, and no rung compares content
-   identifiers.
-5. Competitors whose evidence declares the same canonical public key
-   resolve by the consumed one-time state position: the entry whose
-   evidence consumed the later one-time state position wins. The standing
-   root program's checks verify one-time codec classes only
-   ([The Root Lock Container](#the-root-lock-container)), so the competitors
-   that reach this rung carry one-time evidence, and a reuse of a consumed
-   one-time position rejects at validation, before the ladder runs.
+1. The entry whose entry-authorization run has the lowest check count wins.
+2. Competitors with equal check counts resolve by the proof class of the
+   provider registry. A `threshold` class proof wins over a
+   `single-signer` class proof.
+3. Competitors of equal proof class resolve by the public key that the
+   passed check used. The entry with the canonically lower public key
+   wins. No rung compares the entry content or a content identifier.
+4. Competitors with the same public key resolve by the one-time leaf
+   position. The entry whose proof used the later leaf wins. A leaf reuse
+   rejects at validation, before the ladder runs.
 
-The ladder terminates for every input. The rungs compare only evidence
-facts — check counts, governing key paths, registry classes, declared
-keys, and consumed one-time state positions — and every rung either
-separates the competitors or falls through to the next rung. A competitor
-whose declared key already carries a consumed one-time position rejects as
-a reuse before the ladder compares anything. A competitor cannot ride
-another competitor's evidence: the freshness derivation of the Multi-Proof
-Specification binds evidence to one proposal's content, so two competing
-entries derive their evidence over different proposal contents, and one
-evidence set verifies against at most one of them. Two competitors of equal
-content are the same entry, not a rivalry. The rule therefore always ends
-with exactly one winner: the winner enters the log through the normal append
+The earlier rung that compared the distance of a key path to the root `/`
+is removed. All entry authorization runs at `/entry`, so that rung cannot
+separate competitors.
+
+The ladder terminates for every input. Each rung either separates the
+competitors or falls through to the next rung. A competitor cannot use the
+proof of another competitor. Each proof absorbs `/entry` or
+`/ctx/entry/body`, so it verifies only for one entry. Two competitors with the same body and
+the same proofs are the same entry. The ladder therefore always ends with
+exactly one winner. The winner enters the log through the normal append
 path, and every loser is a rejected proposal.
 
-## [The Canonical VLAD Verifier Program](#the-canonical-vlad-verifier-program)
+**Recovery-first priority.** The standing entry-authorization lock checks
+the recovery threshold key first. A threshold recovery proof therefore
+gets `Success(0)`, and a primary-key proof gets `Success(1)`. Rung 1
+selects the lower count. Assume that an attacker steals the primary key
+and publishes an entry at sequence number `n`. The recovery key holders
+make a competing entry at sequence number `n` with a threshold proof. That
+entry wins, and the entry of the attacker is rejected. The recovery entry
+can then rotate `/keys/primary` to a new key.
 
-The reference implementation frames one canonical verifier program for
-the log-foot genesis: the canonical genesis verifier container the VLAD
-signs. The container is a verifier multiproof container of the
-[Multi-Proof Specification][11] (0.5.0): its header carries the
-`multiproof-evidence` sigil, the container version tag, and the verifier
-role id, its attribute table carries the genesis statement attributes,
-and its family payload frames the canonical program. The VLAD's combined
-signature is over the container's canonical verifier-container bytes,
-the log seeds `Log.first_lock` from `vlad.message()`, and the container
-the pairing runs is the container the VLAD signed, byte for byte.
+### [The Canonical Genesis Construction](#the-canonical-genesis-construction)
 
-The canonical genesis verifier program carries this shape:
+The canonical genesis construction is the ceremony that makes the first
+entry of a log. The ceremony publishes all its outputs as one unit. An
+aborted ceremony publishes nothing.
 
-1. `open` — the deposit table the paired prover run deposited, which
-   the run loads fail-closed as its first instruction.
-2. the canonical `absorb` steps in canonical order: `public:<0>`, then
-   `public:<1>`, then `public:<2>` — the protocol label, the protocol
-   version, and the sponge mode the public-input block carries — then
-   `public:<3>`, the ephemeral genesis public key octets, then the
-   `/entry/` field ids in the entry's canonical field order (the
-   `/entry/vlad` id among them), then the `/proofs/<name>` ids in
-   canonical name order except `/proofs/entry/`, then the `/locks/<n>`
-   ids in index order.
-3. `challenge` — the `genesis` squeeze: the label is the UTF-8 octets
-   `genesis` and the out-length is 32. The run squeezes it from its own
-   re-traced absorb history, and the traced message is this squeeze.
-4. `push-vlad-signature` — the run pushes the VLAD's own combined
-   signature into the run's data.
-5. `push-proof` — the run resolves the `/proofs/entry/` path, binds the
-   payload to the expected type it names, and pushes the detached
-   genesis authorization into the run's data.
-6. `check-combined-signature` — the leaf-0 check, whose key id is the
-   public-input id `public:<3>`: the combined signature's embedded
-   message MUST equal the executing container's canonical
-   verifier-container bytes byte for byte.
-7. `check-detached-signature` — the leaf-1 check, whose key id is the
-   public-input id `public:<3>`: the detached genesis authorization
-   verifies over the squeeze the `challenge` step recorded.
-8. `and` — the closing verdict whose two step references are the
-   positions of the two genesis checks.
+1. Make the standing keys of the log: the primary key pair, and the
+   recovery t-of-n Lamport threshold share set. The shares are real
+   material in the possession of the holders.
+2. Make the ephemeral depth-1 Lamport-Merkle key pair. It has two leaves,
+   leaf 0 and leaf 1, and it signs exactly two signatures.
+3. Make the genesis lock of [The Genesis Lock](#the-genesis-lock) with the
+   ephemeral public key as its bytes value.
+4. Sign the canonical bytes of the genesis lock container with leaf 0, as
+   a combined signature. Prefix the combined Multisig with the VLAD sigil.
+   This is the VLAD. `vlad.message()` is the genesis lock.
+5. Stage the genesis entry body:
+   - the VLAD
+   - the sequence number 0 and the null previous and lipmaa links
+   - an `Update` that binds `/entry` to the standing entry-authorization
+     lock of [The Standing Entry-Authorization
+     Lock](#the-standing-entry-authorization-lock)
+   - the `Update` ops that create the folder `/keys` and the files
+     `/keys/primary` and `/keys/recovery`. Each of the two files binds the
+     key-publication lock of [The Key-Publication
+     Lock](#the-key-publication-lock).
+   - the locks that the entry evaluates: the standing entry-authorization
+     lock and the key-publication lock
+   - an empty proofs map
+6. Run the key-publication prover for `/keys/primary` and for
+   `/keys/recovery`. Store the proofs at `/proofs/keys/primary` and
+   `/proofs/keys/recovery`.
+7. Run the genesis prover. Its `sign` uses leaf 1 to sign the genesis
+   challenge. Store the proof at `/proofs/entry`.
+8. Zeroize the ephemeral secret after the second signature. The secret is
+   never persisted.
+9. Validate the entry through [Verification of an
+   Entry](#verification-of-an-entry), with the genesis lock as the
+   entry-authorization lock.
+10. Publish the VLAD, the genesis lock, and the genesis entry with its
+    proofs as one unit.
 
-The genesis order checks leaf 0 first and leaf 1 second, in program
-order: the leaf-0 check runs before the leaf-1 check, and the run
-reports its verdict only when both pass through the closing `and` step.
-The one-time guard of the [Multi-Proof Specification][11] (0.5.0)
-records each consumed leaf, the site persists the guard state, and a
-genesis that replays a consumed leaf rejects fail-closed.
+The genesis is the trust root of the log. A fresh site has no out-of-band
+method to detect a competing genesis. Two ceremonies for the same human
+identity make two valid logs. Trust-on-first-use is therefore the
+admission rule of a fresh site. The site pins the genesis entry, the VLAD,
+and the genesis lock at first contact. It rejects every entry whose chain
+does not reach the pinned genesis.
 
-The container's public-input block pins the keys the program's checks
-verify under. The block's values are addressable as `public:<n>` data
-ids of the [Multi-Transcript Specification][12] (0.2.0): `public:<0>`
-names the block's first value, and a block of four values carries the
-ids `public:<0>` through `public:<3>`. The genesis signature checks
-address only public-input ids — a key id that names a prover deposit, a
-path, or any other source rejects at decode. The canonical container
-pins the ephemeral two-leaf pair's public key, the key whose secret
-signs exactly two signatures and never persists beyond the window the
-canonical genesis construction defines.
+The ceremony window is the interval between step 2 and step 10. The
+ephemeral secret exists only inside this window. An attacker with read
+access to the host during the window can learn the secret and make a
+competing genesis. The window closes at publication, and the published set
+holds no secret material.
 
-The genesis tail of the program — the two push steps, the two genesis
-signature checks, and the closing `and` — belongs to the genesis
-container alone. The standing locks the later entries install
-frame the canonical lock shape of
-[Example Lock Container](#example-lock-container) instead, and their
-programs close in their own checks over the state key they anchor.
+### [One-Time Leaf Rules](#one-time-leaf-rules)
 
-## [The Canonical Genesis Construction](#the-canonical-genesis-construction)
+A one-time key, such as a Lamport-Merkle key or a Lamport threshold share,
+consumes one leaf for each signature. The provider enforces these rules:
 
-The canonical genesis construction is the ceremony that mints the
-log-foot genesis. The ceremony fixes the standing keys, the ephemeral
-two-leaf pair, the genesis container, the genesis entry, and the
-publication as one construction — an aborted ceremony publishes
-nothing. The steps:
+1. **Distinct leaves in one run.** Two checks in one run cannot use the
+   same leaf. In the genesis lock, the detached signature MUST NOT use the
+   leaf of the VLAD.
+2. **No reuse.** The provider records each consumed leaf index for each
+   key. A signature with a recorded leaf index rejects the entry. The site
+   persists this record.
+3. **Persist before release.** The producer's provider persists the
+   advanced key before it releases a signature. A crash after the release
+   therefore cannot cause a leaf reuse.
 
-1. Mint the standing keys of the log: the primary single-key pair and
-   the recovery t-of-n Lamport threshold share set of `n` shares with
-   threshold `t`, whose shares are real material in the holders'
-   possession.
-2. Mint the ephemeral depth-1 Lamport-Merkle key pair of the genesis
-   binding: a two-leaf pair whose leaves are leaf 0 and leaf 1, and
-   which signs exactly two signatures.
-3. Compose the genesis position record: a seqno of 0, an empty
-   previous-entry link, an empty lipmaa link, and the entry ops the
-   ceremony fixes — one `update` op per standing key path, which
-   installs the `/keys/primary` value and the `/keys/recovery` value
-   into the log state.
-4. Compose the canonical genesis verifier container of [The Canonical
-   VLAD Verifier
-   Program](#the-canonical-vlad-verifier-program): the header, the
-   attribute table, the public-input block, and the family payload
-   that frames the canonical program.
-5. Sign leaf 0 and mint the VLAD: sign the container's canonical
-   verifier-container bytes with the ephemeral secret, and prefix the
-   combined signature with the VLAD sigil. Leaf 0 is the combined
-   identity commit, the VLAD is its byte form, and the container bytes
-   are `vlad.message()` — the log's `Log.first_lock`.
-6. Run the producer builder of the [Multi-Proof Specification][11]
-   (0.5.0) over the container against the genesis producing context: it
-   traces the canonical absorb list and squeezes the `genesis`
-   challenge, and the unlock's prover run records the deposit table the
-   verifier `open` loads.
-7. Sign leaf 1: the ephemeral secret signs the traced message — the
-   run's own re-derived squeeze — detached. This one signature act is
-   the pair's second and last signature, it mints leaf 1, the detached
-   genesis authorization, and the producer builder emits the genesis
-   unlock's proof material for it.
-8. Zeroize the ephemeral secret after the second signature: the secret
-   is never persisted, the ceremony drops the key material, and no
-   advanced key of the ephemeral pair enters storage.
-9. Assemble the genesis entry: the `vlad` field carries the VLAD, the
-   `prev` and lipmaa links stay empty, the seqno is 0, the `ops`
-   region carries the ceremony's entry ops, the `locks` region carries
-   the lock containers the root program installs, the entry carries
-   the genesis unlock, and the proofs map carries the key-publication
-   evidence the acceptance gate demands for each published standing
-   key and the detached genesis authorization at the `/proofs/entry/`
-   name.
-10. Validate the assembled entry through the acceptance steps of
-    [Validating a Proposed Entry](#validating-a-proposed-entry): the
-    structural gate passes, and the first-lock run checks leaf 0 first
-    and leaf 1 second.
-11. Publish atomically: the VLAD, the first lock, the genesis entry,
-    its proofs, and its unlock publish as one unit, and a site adopts
-    the log only from a complete set.
+The leaf budget follows from these rules. Each published key pays for its
+own key-publication proof. A rotation entry publishes the successor key
+and the proof of the successor key.
 
-The genesis is the log's trust root, and the construction gives a fresh
-site no out-of-band method to detect a competing genesis: two
-ceremonies over the same human identity produce two valid genesis
-logs, and no evidence beyond first observation ranks one over the
-other. Trust-on-first-use is therefore the admission rule of a fresh
-site: the site pins the genesis materials at first contact — the
-genesis entry, the VLAD, the first lock, and the pinned public-input
-values — and rejects every entry whose chain does not reach the pinned
-genesis.
+### [Delegation](#delegation)
 
-The ceremony window is the interval between the minting of the
-ephemeral pair and the publication. The ephemeral secret exists only
-inside the window, the two leaves are its only outputs, and the
-zeroization at step 8 destroys the secret before the publication set
-is complete. An observer inside the window — an attacker with read
-access to the minting host between steps 2 and 8 — learns the secret
-before the zeroization and can produce a competing genesis of its own
-under the trust-on-first-use rule above. The window closes at the
-atomic publication, and a published genesis set carries no secret
-material.
+The owner of a log can delegate write access through the `/entry` lock.
+The owner appends an entry with two kinds of ops:
 
-The fork-child genesis class follows the same ceremony with one
-binding difference: the container the child's VLAD signs is the parent
-governing container at the fork point, that container stays the
-child's first lock, and the child's standing keys install through its
-first entry's ops under the root program.
+1. `Update` ops that create the key of the delegate, for example the file
+   `/delegated/mike/pubkey`, bound to the key-publication lock. The entry
+   carries the key-publication proof of the delegate key.
+2. A lock-only `Update` of `/entry` that binds a delegating
+   entry-authorization lock.
+
+The delegating lock keeps the two standing checks first. It runs `over` and
+`over` before the check of `/keys/primary`, so the signature and the
+challenge stay on the stack. After that check, it runs `pop`, pushes
+`/delegated/mike/pubkey`, and runs a third `check_detached_signature`:
+
+```text
+transcript:
+  push(0)                            # sig
+  push(1) push(2) absorb             # sig
+  push(3) push(4) squeeze            # sig ch
+  over over push(5)                  # sig ch sig ch recovery
+  check_detached_signature           # sig ch Success(0), or sig ch Failed
+  pop over over push(6)              # sig ch sig ch primary
+  check_detached_signature           # sig ch Success(1), or sig ch Failed
+  pop push(7)                        # sig ch delegate
+  check_detached_signature           # Success(2), or Failed
+```
+
+The public values 0 to 6 are those of [The Standing Entry-Authorization
+Lock](#the-standing-entry-authorization-lock). The public value 7 is the
+reference `/delegated/mike/pubkey`. Each extra failed check raises the
+count:
+
+- A recovery proof passes with `Success(0)`.
+- A primary-key proof passes with `Success(1)`.
+- A delegate proof passes with `Success(2)`.
+
+The owner therefore keeps the higher priority. An owner entry wins over a
+competing delegate entry at the same sequence number. The old `/entry` lock
+checks the entry that installs the delegating lock. The owner removes the
+delegation with a later lock-only `Update` of `/entry` that binds a lock
+without the delegate check.
+
+A passed delegate check authorizes the whole entry. The delegate can
+therefore write any op that the entry-authorization lock covers. The owner
+limits a delegate through the priority order and through revocation.
+
+### [Forced Recovery Using Priority](#forced-recovery-using-priority)
+
+The priority order puts the hardest-to-attack checks first. Today, the most
+secure kind of check is a threshold proof that several independent people
+or services make together. A threshold Lamport signature is an example of
+such a proof, and it resists quantum attack. The standing
+entry-authorization lock checks the recovery threshold key first.
+
+Assume that an attacker gets the primary key and makes a new entry. The
+owner then asks friends, or a threshold recovery service, to make a
+threshold signature over a competing entry at the same sequence number.
+The recovery proof gets `Success(0)`, and the attacker's proof gets
+`Success(1)`. The competing entry therefore wins by [Resolving Competing
+Entries](#resolving-competing-entries). It can rotate the compromised key,
+mark it as revoked, and publish a new primary key. The chain of trust of
+the log does not break.
+
+This recovery is a digital "social recovery". Your friends make the
+threshold signature together, and you get back control over your log.
+Many real-world cases can use it:
+
+- a board that controls the identity log of a corporation
+- heirs who work with the counsel of a deceased person to take over the
+  logs of that person
+- parents who co-sign with their minor children to update the log of a
+  child
+
+One useful application is identity and access management (IAM) for the
+maintainers of a Git repository. Each contributor log uses the
+`maintainers` threshold key as its `/keys/recovery` value. The maintainers
+then have full control over every node of the log. They can rotate the
+signing key of a contributor to a known-good key. They can also rotate it
+to NULL and remove the ability of the contributor to commit. This design
+needs no central server or service such as Github or Gitlab.
 
 ## [Forking Provenance Logs](#forking-provenance-logs)
 
-It is possible to fork provenance logs into any number of child logs. Child
-logs always start with an entry that has a sequence number of `0` and a prev
-link that points at the entry in the parent log from which the child log is
-forked. The lock container in the parent log entry is used as the lock
-container to validate the first entry in the child log: a fork stays under
-the parent governing container at the fork point, and the parent governing
-container decides which evidence authorizes the child's genesis. The first
-entry in the child log installs the multiproof lock containers that govern
-the child from its second entry on, and the root program of
-[The Root Lock Container](#the-root-lock-container) is part of that install.
-The fork-child genesis under the parent governing container is one of the two
-genesis classes the acceptance gate authorizes.
-By convention, along with the prev link pointing to the parent, the first
-entry in the child log must also contain
-a mutation `op` that updates the VLAD of the parent to the `"/parent/"`
-key-path. The parent VLAD is useful for when the parent log moves from one
-content addressable storage to another. As long as a record mapping the
-parent's VLAD to the parent log's entry addresses exists somewhere, then an
-entry address can be resolved to the correct entry in the parent log.
+A provenance log can fork into any number of child logs. The fork model has
+these rules:
 
-### [Example Forking Using Delegation](#example-forking-using-delegation)
+1. A child log has its own VLAD and its own genesis lock. It follows [The
+   Canonical Genesis Construction](#the-canonical-genesis-construction).
+   Its first entry has the sequence number `0`.
+2. The parent log records the child in the folder `/forks/<child>`. The
+   file `vlad` holds the child VLAD. The file `pubkey` holds the first
+   primary key of the child.
+3. The child log records the parent VLAD in the file `/parent`.
+4. No previous link crosses logs. The child genesis carries the null
+   previous link.
 
-Typically, the parent log maintains information about its child forks under the
-`"/forks/"` branch. Using the delegation mechanism, it is trivial
-to manage forking using a separate lock container assigned to the `"/forks/"`
-branch through its `context` attribute. The example shows the mechanics of a
-fork; the acceptance
-gate still requires the key-publication evidence for every key the entries
-publish:
+The parent VLAD is useful when the parent log moves from one content
+addressable storage to another. A record can map the parent VLAD to the
+entry addresses of the parent log. When that record exists, an entry
+address resolves to the correct entry in the parent log.
 
-The governing container of the `"/forks/"` branch frames the canonical lock
-program shape anchored at the branch's state key: its `check-signature`
-carries the key id `forks/pubkey` and the `sign-message` label, so a
-proposal whose unlock container's proof material signature verifies against
-the `"/forks/pubkey"` key the parent's state publishes satisfies the
-container.
+### [Example Fork](#example-fork)
 
-The process of forking a provenance log takes two steps. The first step is
-recording the information about the child log in the parent log and the
-second step is publishing the child log. By convention, each child log's
-information is stored under its own branch under `"/forks/"`. The child's
-branch name is arbitrary but, again by convention, under its branch there is a
-`"vlad"` leaf with the child's VLAD, whose message is the child log's first
-lock container, and a `"pubkey"` leaf with the child's first advertised
-pubkey that was also used to sign its first entry.
+The `<child>` name is arbitrary. This example uses `child1`. The process of
+forking a provenance log takes two steps:
 
-When creating a child log fork, we create a new entry in the parent log with
-the following mutation `op` values:
+1. Record the child in the parent log. The parent appends an entry with
+   these ops:
 
-```json
-"ops": [
-    { "noop": [ "/forks/" ] },
-    { "update": [ "/forks/child1/vlad", { "bin": [ <binary child VLAD data> ] } ] },
-    { "update": [ "/forks/child1/pubkey", { "bin": [ <binary child Multi-Key pubkey data> ] } ] },
-]
-```
+   ```json
+   "ops": [
+       { "update": [ "/forks", { "kind": "folder", "lock": "<key-publication lock>" } ] },
+       { "update": [ "/forks/child1", { "kind": "folder", "lock": "<key-publication lock>" } ] },
+       { "update": [ "/forks/child1/vlad", { "kind": "file", "value": { "data": [ <binary child VLAD data> ] }, "lock": "<key-publication lock>" } ] },
+       { "update": [ "/forks/child1/pubkey", { "kind": "file", "value": { "data": [ <binary child Multi-Key pubkey data> ] }, "lock": "<key-publication lock>" } ] },
+   ]
+   ```
 
-This new entry's unlock container's proof material is signed using the key
-pair associated with `"/forks/pubkey"`.
-The `noop` mutation is used to widen the affected path set to `"/forks/"` by
-including it in the `op` mutation set of key-paths. It is the longest common
-branch key-path of the set, so it joins the affected path set the proposal's
-authorization evidence covers, and the governing container that names
-`"/forks/"` through its `context` attribute is the container whose pairing
-validates the new event in the parent log.
+   The first op is necessary only when `/forks` does not exist yet. The
+   `/entry` lock of the parent authorizes this entry. The op on
+   `/forks/child1/pubkey` publishes a key. Its leaf lock therefore runs, and
+   the entry carries a key-publication proof at
+   `/proofs/forks/child1/pubkey`. The ops on the folders and on
+   `/forks/child1/vlad` publish no key, so no op lock runs for them.
+   The key-publication proof proves possession of the child key. The
+   producer of the parent entry must therefore hold a key handle for the
+   child primary key.
 
-When the pairing of the lock container associated with `"/forks/"` executes,
-the framed program's checks pass — the
-`check-signature` over the branch key verifies over the `sign-message`
-squeeze the run squeezes from its own re-traced absorb history — and the
-run reports its verdict with its check count.
+2. Publish the child log. The child genesis records the parent VLAD:
 
-Then the first entry of the child log is created with the child VLAD as its
-VLAD, the prev link set to the link of the parent entry we just created. It
-must
-include an `op` mutation to record the parent VLAD in the
-`"/forks/child1/parent"` leaf of the child's key-value store:
+   ```json
+   "ops": [
+       { "update": [ "/parent", { "kind": "file", "value": { "data": [ <binary parent VLAD data> ] }, "lock": "<key-publication lock>" } ] },
+   ]
+   ```
 
-```json
-"ops": [
-    { "update": [ "/forks/child1/parent", { "bin": [ <binary parent VLAD data> ] } ] },
-    { "update": [ "/forks/child1/pubkey", { "bin": [ <binary child VLAD pubkey> ] } ] },
-]
-```
+   The genesis lock of the child VLAD authorizes the child genesis. The
+   child genesis also binds its own standing entry-authorization lock to
+   `/entry`, and it publishes its own `/keys/primary` and `/keys/recovery`.
 
-The additional `"/forks/child1/pubkey"` in the child log records the signing
-key in the child in such a way that it doesn't disrupt the delegation and
-forking container execution but allows for the child log to have its own
-lock containers and validate the next entry in the log. The only rule is that the
-child's initial entry can only have `op` mutations under the
-`"/forks/child1/"` key-path to ensure that the lock container from the
-parent executes correctly and validates the child's first entry.
-
-The unlock container of the first entry in the child log is an explicit
-prover container, like every unlock container: its push-only program
-deposits the entry values and its proof material carries the signature
-created using the `"/forks/child1/pubkey"` key pair. The run that
-validates the child's first entry is the parent governing container's
-verifier run: it opens the deposit table the prover run deposits,
-re-traces its own absorb steps over the `/entry/` key paths, squeezes
-its own `sign-message` challenge, and verifies the proof material
-against the key the parent's state publishes at
-`"/forks/child1/pubkey"`.
-The affected path set of the child's first entry stays under `"/forks/"`,
-because the first entry in the child log only mutates key-paths under
-`"/forks/"`. The context path is `"/forks/child1/"` since that is the
-longest
-common branch key-path in the `op` mutation set in the child's first entry.
-
-The initial entry in the child log should also set up it's own lock containers
-for governing its key-value store. The data recorded under the
-`"/forks/child1/"` branch in the child's key-value store can be used with
-lock containers in the child to validate the second entry in the child
-provenance log
-which can then remove the `"/forks/child1/"` branch if so desired.
+A reader can confirm the fork in both directions. The parent log names the
+child VLAD under `/forks/child1/vlad`, and the child log names the parent
+VLAD under `/parent`.
 
 [0]: https://cryptid.tech 
 [1]: https://github.com/cryptidtech/provenance-specifications/
@@ -1632,7 +1205,6 @@ which can then remove the `"/forks/child1/"` branch if so desired.
 [5]: https://github.com/cryptidtech/provenance-specifications/blob/main/specifications/nonce.md
 [6]: https://github.com/cryptidtech/provenance-specifications/blob/main/specifications/multi-sig.md
 [7]: https://github.com/cryptidtech/provenance-specifications/blob/main/specifications/multi-key.md
-[8]: https://github.com/cryptidtech/provenance-specifications/blob/main/specifications/wacc.md
 [9]: https://github.com/cryptidtech/provenance-specifications/blob/main/specifications/vlad.md
 [10]: https://github.com/cryptidtech/multi-hash.git
 [11]: https://github.com/cryptidtech/provenance-specifications/blob/main/specifications/multi-proof.md

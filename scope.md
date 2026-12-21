@@ -3,7 +3,8 @@
 This repository contains the specifications for...
 
 * Provenance log
-* Web assembly cryptographic construct VM API (WACC)
+* Multi-Proof
+* Multi-Transcript
 * Multicodec data objects
   * Multi-Key 
   * Multi-Sig

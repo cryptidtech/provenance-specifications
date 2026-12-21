@@ -205,6 +205,21 @@ A decoder MUST reject an input that breaks one of these rules:
 A transcript decoded alone has no trailing-octet rule. The enclosing
 Multiproof decoder rejects trailing octets after the prover transcript.
 
+A transcript also encodes in the sealed VBARE form of the folded
+schemas. The `serde` build feature of the reference implementation
+takes exactly one of the two forms:
+
+- The `multiformats` form carries the construction above.
+- The `vbare` form carries the sealed bytes: one little-endian
+  two-octet schema version, and the BARE body of the
+  `schemas/vbare/transcript/` folder of the reference implementation
+  follows. The latest version is `1`. The `v1` schema carries its own
+  copy of the instruction union and of the transcript type, its union
+  tags equal the wire tags, and every instruction of [The Instruction
+  Table](#the-instruction-table) names one union member. A sealed input
+  with an unsupported version rejects. The bytes of the two forms
+  differ.
+
 ### [The Instruction Table](#the-instruction-table)
 
 The tag is a varuint. This version defines the tags 0 through 30. Every

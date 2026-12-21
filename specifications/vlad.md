@@ -91,9 +91,9 @@ VLAD.
 
 Version 1.2.0 amends the container model. The VLAD's message is the
 first-lock verifier multiproof container of the [Multi-Proof
-Specification][11]. The VLAD validates the container form through three
-header fields: the `multiproof-evidence` sigil, the container version
-tag, and the verifier role id.
+Specification][11]. The VLAD validates the container form through the
+header fields the form check reads: the `multiproof-evidence` sigil and
+the container version tag.
 
 Version 1.3.0 amends the genesis binding to two leaves. The genesis
 ceremony mints an ephemeral depth-1 Lamport-Merkle key pair, and the pair
@@ -104,9 +104,11 @@ container-internal identity commit.
 
 Version 1.4.0 amends the container form and the genesis lock:
 
-- The VLAD's message is a verifier `Multiproof` of the [Multi-Proof
-  Specification][11] with the container version `65` and the verifier
-  role id `0`. The versions `64` and `66`, and the prover role, reject.
+- The VLAD's message opens with the `multiproof-evidence` sigil of the
+  [Multi-Proof Specification][11] and carries the container version tag
+  `66` behind it. The form check reads the two header fields and nothing
+  deeper. Any other leading sigil, and any other container version —
+  for example the earlier version `65` — rejects at decode.
 - The message is the genesis lock of the [Provenance Logs
   Specification][10]. Leaf 0 of the ephemeral key signs the genesis lock
   container, combined. That signature is the VLAD.
@@ -187,21 +189,25 @@ sigil (`0x1207`, encoded as the varuint `0x87 0x24`) followed by a combined
             /             \
     vlad sigil       combined multisig
 
-<multisig> ::= 0xb924 <varbytes>
-                 ^
-                /
-         multisig sigil (0x1239)
+<multisig>   ::= 0xb924 <varuint codec> <varbytes message> <attributes>
+                  ^                ^                         ^
+                 /                 |                          \
+          multisig sigil   signing codec            attribute table: a
+                            varuint                varuint count, then
+                                                   id and varbytes pairs
 
-<varbytes> ::= <varuint> <multisig octets>
+<varbytes> ::= <varuint> N(OCTET)
                     ^           ^
                    /             \
            count of          variable number
-             octets         of multisig octets
+             octets         of octets
 ```
 
 The `Multisig` is a combined signature. Its `message` field holds the verifier
 multiproof container. Its signature is over that container,
-made by the ephemeral key pair.
+made by the ephemeral key pair. The attribute table of the `Multisig`,
+with the signature in the `SigData` attribute, is the table of the
+[Multi-Sig Specification][8].
 
 The genesis binding is two-leaf, and the VLAD's byte form carries leaf 0
 only. Leaf 1 is the detached genesis authorization, and it is not part of
@@ -212,9 +218,12 @@ The overall byte layout is:
 ```
 0x87 0x24              VLAD sigil (varuint 0x1207)
 0xb9 0x24              Multisig sigil (varuint 0x1239)
-<varuint>              length of the multisig body
-<multisig body>        the multisig: signature codec, message
-                       (the verifier multiproof container), signature
+<varuint>              the signing codec of the Multisig
+<varbytes>             the message: the verifier multiproof container
+<varuint>              the count of codec-specific attributes
+N(<varuint>, <varbytes>)  the attribute table: each attribute id and its
+                          varbytes value, with the signature in the
+                          SigData attribute
 ```
 
 ### [Combined Signature Requirement](#combined-signature-requirement)
@@ -236,39 +245,37 @@ rejected. The comparison is byte for byte and fails closed.
 The `message` field of the inner `Multisig` MUST be a verifier multiproof
 container. The message opens with the `multiproof-evidence` multicodec
 sigil: the codec `0xd04001`, encoded as the varuint bytes `0x81 0x80 0xc1
-0x06`. Behind the sigil the header carries the container version and the
-container role id. Behind the header the container carries the purpose,
-the family, the public values, and the transcript. The [multi-proof
+0x06`. Behind the sigil the header carries one field: the container
+version tag `66`, encoded as the varuint `0x42`. Behind the header the
+container producer writes the container body. The [multi-proof
 specification][11] defines the container wire fully.
 
 ```
-<message> ::= 0x8180c106 0x41 0x00 <container body>
-                  ^       ^    ^
-                  |       |    |
-                  |       |    verifier role id 0
-                  |       container version 65
+<message> ::= 0x8180c106 0x42 <container body>
+                   ^      ^
+                   |       |
+                   |       container version 66
         multiproof-evidence sigil
 ```
 
-The VLAD layer checks exactly three header fields and nothing deeper. A
-message MUST be rejected by the decoder when any of the three checks
+The VLAD layer checks exactly two header fields and nothing deeper. A
+message MUST be rejected by the decoder when either check
 fails:
 
 - the leading varuint does not decode to the `multiproof-evidence` sigil,
   including a message that decodes no leading varuint at all,
-- the second varuint is not the container version `65`, for example the
-  earlier version `64` or the undefined version `66`,
-- the third varuint is not the verifier role id `0`, for example the
-  prover role id `1`.
+- the second varuint is not the container version `66`, for example the
+  earlier version `65` or the undefined version `67`.
 
-The container version makes the earlier message forms reject at decode. A
-container of the earlier version `64` carries the same sigil, so the
-version check rejects it.
+The header-only container, the five octets `0x81 0x80 0xc1 0x06 0x42`, is a
+valid message form. The container version makes the earlier message forms
+reject at decode. A container of the earlier version `65` carries the
+same sigil, so the version check rejects it.
 
 The purpose, the family, the public values, and the transcript are the
 business of the container producer. In a provenance log, the transcript is
 the genesis lock transcript that `provenance-log` runs. The VLAD does not
-interpret the container beyond the three header fields. The VLAD only
+interpret the container beyond the two header fields. The VLAD only
 carries the bytes. The transcript and the `Context` that runs it live in
 `provenance-log`, not in the VLAD crate.
 
@@ -286,7 +293,7 @@ The VLAD is decoded by reading the sigil, confirming it is `0x1207`, then
 reading the `Multisig`. After decoding, the VLAD is validated: the inner
 `Multisig` must be combined (non-empty message) and the message must carry
 the verifier multiproof container form (the `multiproof-evidence` sigil,
-the container version `65`, and the verifier role id `0`).
+the container version `66`).
 
 A VLAD may be multibase-encoded for text representation. The preferred base
 encoding is `Base32Lower`. The `EncodedVlad` type (from `multi-vlad`) handles
@@ -392,9 +399,9 @@ exactly two signatures:
 
 1. Mint the ephemeral depth-1 Lamport-Merkle key pair. The pair carries
    exactly two leaves.
-2. Make the genesis lock. The genesis lock is a verifier `Multiproof` with
-   the `multiproof-evidence` sigil (`0xd04001`), the container version
-   `65`, and the verifier role id `0`. Its purpose is
+2. Make the genesis lock. The genesis lock is a verifier `Multiproof` whose
+   wire opens with the `multiproof-evidence` sigil (`0xd04001`) and the
+   container version tag `66`. Its purpose is
    `EventAuthorization`. Its public values hold the ephemeral public key,
    and its transcript is the genesis lock transcript of the [Provenance
    Logs Specification][10].
@@ -463,7 +470,7 @@ entry, because only the ephemeral key passes the genesis lock.
 The VLAD does not depend on `provenance-log`. The VLAD carries the genesis
 lock as opaque bytes. It validates the container form only through its
 three header fields: the `multiproof-evidence` sigil (`0xd04001`), the
-container version `65`, and the verifier role id `0`. It does not run the
+container version `66`. It does not run the
 transcript.
 
 `provenance-log` runs the genesis lock. Its genesis-validation `Context`

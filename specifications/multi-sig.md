@@ -18,6 +18,7 @@ This specification is subject to the [Community Specification License 1.0][3].
 3. [Specification](#specification)
     1. [Signature Message](#signature-message)
     2. [Attributes](#attributes)
+    3. [Payload Values](#payload-values)
 4. [Examples](#examples)
     1. [An EdDSA Multi-Sig](#an-eddsa-multi-sig)
     2. [A BLS12-381 G1 Multi-Sig Share](#a-bls12-381-g1-multi-sig-share)
@@ -61,7 +62,8 @@ from Multi-Key values and data to be signed.
 ### [Current Status](#current-status)
 
 This version of the Multi-Sig specification defines attributes for signature
-data, payload encoding, and threshold signature shares.
+data, payload encoding, and threshold signature shares, and defines the two
+payload forms of [Payload Values](#payload-values).
 
 ### [Normative References](#normative-references)
 
@@ -149,7 +151,8 @@ Multi-Key, are required to verify the validity of a Multi-Sig signature.
 : The threshold signing scheme.
 
 **Threshold (0x03)**
-: The minumum number of signature shares required to reconstruct the signature.
+: The minimum number of signature shares required to reconstruct the
+signature.
 
 **Limit (0x04)**
 : The total number of shares for a threshold signature.
@@ -158,8 +161,68 @@ Multi-Key, are required to verify the validity of a Multi-Sig signature.
 : The identifier for the signature share.
 
 **ThresholdData (0x06)**
-: Codec-speicific threshold signature data. This is typically used to 
+: Codec-specific threshold signature data. This is typically used to
 accumulate threshold signature shares.
+
+**ThresholdDisclosure (0x07)**
+: Threshold disclosure mode, as one varuint octet: `0` is full, `1` is
+partial, and `2` is full-confidential. An absent attribute means full.
+
+**EncryptedThresholdMeta (0x08)**
+: The AEAD-encrypted `ThresholdMetadata` CBOR blob. Present in the partial
+and the full-confidential modes.
+
+**ThresholdMetaCipher (0x09)**
+: The CBOR-encoded cipher info, the cipher codec and the nonce, that
+decrypts `EncryptedThresholdMeta`.
+
+**SigIndex (0x0a)**
+: The XMSS leaf index for a stateful signature scheme, as four octets in
+big-endian order.
+
+**Depth (0x0b)**
+: The depth of a Merkle-tree signature scheme, as one raw octet. The tree
+holds 2^depth one-time leaves. The decoder cross-checks this value with
+the depth octet that the signature wire data carries.
+
+### [Payload Values](#payload-values)
+
+Four structured payload values ride the attributes and the payloads of a
+Multi-Sig, and four multicodec sigils of the [multicodec table][5] name
+them:
+
+| Value | Where it rides | Sigil |
+|-------|----------------|-------|
+| `ThresholdMetadata` | the AEAD plaintext of `EncryptedThresholdMeta` | `0xd04030` |
+| `ThresholdMetaCipher` | the `ThresholdMetaCipher` attribute | `0xd04031` |
+| `ThresholdDisclosure` | the `ThresholdDisclosure` attribute | `0xd04032` |
+| `ThresholdData` | the `ThresholdData` attribute | `0xd04033` |
+
+Every payload value carries one BARE body: the bytes that its schema of
+the `schemas/vbare/` folder of the reference implementation writes. The
+schema folder holds `multisig`, `threshold_data`, `threshold_disclosure`,
+`threshold_meta_cipher`, and `threshold_metadata`, each at `v1.bare`. The
+wire carries the body in one of two wrappers:
+
+- The **multiformats payload form** is the sigil as one varuint, the body
+  size as one varuint, and then the body.
+- The **VBARE payload form** is one sealed message of the schema: the
+  schema version as one little-endian two-octet field, and the body
+  behind it. The sealed form of a standalone payload value is behind its
+  `seal` and `open` methods.
+
+A decoder accepts both payload forms: a VBARE payload starts with the
+version header `01 00`, and a multiformats payload starts with a sigil
+varuint whose first octet is `0x80` or more, because every sigil is
+`0xd04030` or more. In the reference build with the `vbare` feature and
+no `multiformats` feature, the sealed form is the one payload form, and
+the encoders wrap every payload attribute sealed. In every other build
+the encoders wrap the multiformats payload form, and the sealed form
+stays available through the sealed encoders.
+
+The `Multisig` type of the `multisig` schema carries one BARE message:
+the codec varuint, the message as one data field, and the attribute
+table as a map from the attribute value to the attribute data.
 
 ## [Examples](#examples)
 

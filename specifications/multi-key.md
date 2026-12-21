@@ -19,6 +19,7 @@ This specification is subject to the [Community Specification License 1.0][COMMU
     1. [Key Comment](#key-comment)
     2. [Attributes](#attributes)
     3. [Secret Keys](#secret-keys)
+    4. [Payload Values](#payload-values)
 4. [Examples](#examples)
     1. [An Encrypted EdDSA Secret Key](#an-encrypted-eddsa-secret-key)
     2. [A Secp256k1 Public Key](#a-secp256k1-public-key)
@@ -68,7 +69,8 @@ unencrypted public keys and both encrypted and unencrypted secret keys. The
 attributes also support storing the encrypted key cipher and key derivation
 functions so that the encryption key can be recreated from a secret. There are
 also attributes used to support threshold signing key splitting and
-recombining.
+recombining, and the structured payload values and their two forms of
+[Payload Values](#payload-values).
 
 ### [Normative References](#normative-references)
 
@@ -239,6 +241,29 @@ encoding of the marker bundle (group public key ‖ participants ‖ threshold
 ‖ limit), produced by the controller's signing key. Lets a verifier reject
 a tampered marker before trusting it (defeats TSIG-1 marker forgery).
 
+**ThresholdDisclosure (0x18)**
+: Threshold disclosure mode, as one varuint octet: `0` is full, `1` is
+partial, and `2` is full-confidential. An absent attribute means full.
+
+**EncryptedThresholdMeta (0x19)**
+: The AEAD-encrypted `ThresholdMetadata` CBOR blob. Present in the partial
+and the full-confidential modes.
+
+**ThresholdMetaCipher (0x1a)**
+: The CBOR-encoded cipher info, the cipher codec and the nonce, that
+decrypts `EncryptedThresholdMeta`.
+
+**AlgorithmName (0x1b)**
+: An algorithm name string for a non-standard key. Optional.
+
+**KeyType (0x1c)**
+: An arbitrary key type for a non-standard key. Optional.
+
+**Depth (0x1d)**
+: The depth of a Merkle-tree signature scheme, as one raw octet. The tree
+holds 2^depth one-time leaves. The decoder cross-checks this value with
+the depth octet that the key and the signature wire data carry.
+
 ### [Secret Keys](#secret-keys)
 
 Secret keys are sensitive and should always be kept encrypted when at rest.
@@ -247,6 +272,54 @@ encryption method was used as well as the key derivation method and parameters.
 
 This applies to both symmetric keys as well as the secret key part of a public
 key pair.
+
+### [Payload Values](#payload-values)
+
+Six structured payload values ride the attributes and the payloads of a
+Multi-Key, and six multicodec sigils of the [multicodec
+table][MULTIFORMATSTABLE] name them:
+
+| Value | Where it rides | Sigil |
+|-------|----------------|-------|
+| `ThresholdParticipant` | a participant record | `0xd04034` |
+| the marker participant registry | the `ThresholdParticipants` attribute | `0xd04035` |
+| the share `Scheme` | a share payload field | `0xd04036` |
+| the Feldman dual payload | the `ShareDual` attribute of a seed-share key, or inside a seed-share payload | `0xd04037` |
+| the share payload | the `KeyData` attribute of a `KeySplitShare` key | `0xd04038` |
+| `ThresholdData` | the `ThresholdData` attribute | `0xd04039` |
+
+Every payload value carries one BARE body: the bytes that its schema of
+the `schemas/vbare/` folder of the reference implementation writes. The
+schema folder holds `multikey`, `nonce`, `threshold_participant`,
+`threshold_participants`, `keysplit_scheme`, `keysplit_dual_payload`,
+`keysplit_share_payload`, and `bls12_381_key_threshold_data`, each at
+`v1.bare`. The wire carries the body in one of two wrappers:
+
+- The **multiformats payload form** is the sigil as one varuint, the body
+  size as one varuint, and then the body.
+- The **VBARE payload form** is one sealed message of the schema: the
+  schema version as one little-endian two-octet field, and the body
+  behind it. The sealed form of a standalone payload value is behind its
+  `seal` and `open` methods.
+
+A decoder accepts both payload forms: a VBARE payload starts with the
+version header `01 00`, and a multiformats payload starts with a sigil
+varuint whose first octet is `0x80` or more, because every sigil is
+`0xd04034` or more. In the reference build with the `vbare` feature and
+no `multiformats` feature, the sealed form is the one payload form, and
+the encoders wrap every payload attribute sealed. In every other build
+the encoders wrap the multiformats payload form, and the sealed form
+stays available through the sealed encoders.
+
+Four of the payloads carry a Multi-Key attribute. The registry carries the
+`ThresholdParticipants` attribute, the share payload carries the `KeyData`
+attribute of a `KeySplitShare` key, the BLS share collection carries the
+`ThresholdData` attribute, and the dual payload carries the `ShareDual`
+attribute of a `KeySplitShare` key in the multiformats form. The
+participant record and the scheme carry no attribute of their own: the
+participant record rides the entries of the registry attribute body, and
+the scheme rides the scheme field of the share payload body, in the same
+bytes in either outer form.
 
 ## [Examples](#examples)
 

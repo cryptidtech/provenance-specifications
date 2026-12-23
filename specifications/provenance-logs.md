@@ -123,15 +123,29 @@ programs. This version (0.1.0) replaces that model. The changes are:
 - **The decision rule.** The governing bindings are the binding list of
   the previous entry. The binding at `/` runs one time per entry, with
   the proof `entry`. Every other binding of the collection of an op
-  target or of a binding change runs one time per target. The order of
-  the runs does not change the decision.
+  target or of a binding change runs one time per target. The runs
+  replay on a fixed schedule: the entry-authorization run goes first,
+  then the op targets in op order, then the binding changes in their
+  list order; per target, the covering bindings run root first and
+  then in binding position order. The first failed run stops the
+  entry, with the run name in the error.
 - **Exact proofs.** The proofs map carries exactly the proof data that the
   runs of the entry require, keyed on the proof-name set.
+- **The proof cap.** The proofs map of an entry carries at most 256
+  proofs. The builder counts the required runs before it signs, both
+  decoders reject a proofs map above the cap, and the verifier rejects
+  a schedule above the cap before the first run.
+- **The `pqc` profile.** With the `pqc` feature of the build, the
+  MPC-in-the-head proofs and the digests the provider hashes carry 64
+  octets, a `pqc` build and a non-`pqc` build do not verify the proofs
+  of each other.
 - **The keys rule.** An update whose value decodes as a `Multikey` sits
   under `/keys/`, and an update under `/keys/` carries a public `Multikey`.
 - **The possession rule.** An op that writes a public `Multikey` under
-  `/keys/` needs a possession proof of that key, whose challenge the entry
-  body and the op index derive.
+  `/keys/` needs a possession proof of that key. The proof is the run
+  of the standing key-publication lock that the governing binding list
+  carries at `/keys/`, over that op; its challenge the entry body, the
+  op index, and the published key derive.
 - **Check count rule.** A passed check reports the count of the checks
   that failed before it. A check count above the cap is an evaluation
   error.
@@ -147,7 +161,8 @@ programs. This version (0.1.0) replaces that model. The changes are:
   and the log links are CIDs of IPFS [CID version 1][13]. Every link whose
   digest names an entry carries the `provenance-log-entry` target codec,
   and the null links carry the null CID. The wire is the multiformats form
-  alone, and the wire version is 6.
+  alone, and the wire version is 7. Wire version 7 does not read wire
+  version 6.
 - **One-time leaf rules.** The provider enforces distinct leaves in one run.
   It rejects a leaf reuse, and it persists each key advance before it
   releases a signature.
@@ -259,8 +274,9 @@ it. It is not a name-path of the store.
 : An `Update` op whose written value decodes as a public `Multikey`.
 
 **Key-Publication Lock**
-: A lock with the purpose `KeyPublication`. It checks a detached signature
-by the key that a key-publishing op writes.
+: A lock with the purpose `KeyPublication`. It checks the possession
+proof of the key that a key-publishing op writes, through the
+possession check of the log.
 
 **Proof Data**
 : The single value that a prover run leaves on its stack. The producer
@@ -295,7 +311,7 @@ Provenance Logs support the following list of features:
   proofs map holds the proof data of those runs.
 * Serialization in multiformats terms alone: the wire opens with the
   `provenance-log-entry` codec, the links are CIDs, and the wire version
-  is 6.
+  is 7.
 
 ### [Entry](#entry)
 
@@ -317,8 +333,18 @@ address of an entry is the address that its complete canonical wire
 digests, and the site recomputes it.
 
 The wire opens with the `provenance-log-entry` codec and carries the
-wire version `6` alone. The version `5` and every earlier version reject
-at decode. The wire is the multiformats form alone.
+wire version `7` alone. The version `6` and every earlier version reject
+at decode. The wire is the multiformats form alone, and a version-7
+read carries no read of an earlier wire: a log whose entries carry the
+wire version `6` decodes in no wire-7 implementation, and it needs a
+new genesis entry. There is no migration.
+
+The proofs map of an entry carries at most 256 proofs. The builder
+counts the proof names the schedule requires before it signs, the
+binary decoder counts the proofs before it decodes the proofs map, the
+readable decoder rejects a proofs map above the cap after it decodes,
+and the verifier rejects a schedule above the cap before the first
+run. `MAX_PROOFS_PER_ENTRY` is 256.
 
 The log applies these link rules:
 
@@ -338,6 +364,26 @@ The log applies these link rules:
 - **Null link.** The null link is the null CID. The genesis position
   carries the null link in its prev field, and a position off the lipmaa
   chain carries the null link in its lipmaa field.
+
+The readable form carries every value as a named struct, and every
+byte string as a multibase string. A link carries the readable struct
+of the CID: `version`, the number of the CID version; `encoding`, the
+name of the link's target codec; and `hash`, the struct of the
+multihash over the target, whose `codec` names the hash codec and
+whose `hash` carries the digest as a multibase string. Both link
+positions of the vector below carry the null link struct, with the
+`identity` target codec and the null multihash behind it. The readable
+wire test of the released `provenance-log` pins the readable form of a
+store-only entry over the null links at
+`tests/serde_multiformats_readable.rs:27`, copied byte for byte:
+
+```text
+const EXPECTED_ENTRY_JSON: &str = r##"{"version":7,"vlad":{"multisig":{"codec":"identity","message":"f00","attributes":[]}},"prev":{"version":1,"encoding":"identity","hash":{"codec":"identity","hash":"f00"}},"lipmaa":{"version":1,"encoding":"identity","hash":{"codec":"identity","hash":"f00"}},"seqno":0,"ops":[{"Update":{"path":"/one","value":{"Str":"one"}}}],"locks":[{"path":"/","container":{"purpose":"event-authorization","family":"signature","public_values":[{"bytes":"zL"},{"reference":"/proofs/entry"},{"bytes":"zCSjSaz4"},{"reference":"/entry"},{"bytes":"z3BKX6hjk68ubGCCo6"},{"reference":"/keys/recovery"},{"reference":"/keys/primary"},{"reference":"signer"}],"verifier":"zBWG8w7iLK824QZdWfDLE6xT1AJq","prover":"z8fNdhVVgxKqRiK83"}}],"proofs":{"entry":"zDza"}}"##;
+```
+
+The vector shows the readable entry end to end: the wire version `7`,
+the VLAD, the two null links, the sequence number, the ops, the
+binding list, and the proofs map.
 
 The foot of the log is the address of its first entry, and the head is
 the address of its most recent entry. Both carry the link form.
@@ -480,9 +526,11 @@ the committed state keeps its prior content.
 The keys rule governs every update op:
 
 - An update op whose value is a `data` value whose payload decodes as a
-  `Multikey` MUST target a name-path under `/keys/`. The path `/keys`
-  itself counts as under the prefix. A `Multikey` value on any other
-  path rejects the entry, whatever codec the key carries.
+  `Multikey` MUST target a name-path under `/keys/`. A `Multikey` at
+  the branch name `/keys` itself, without the trailing slash, stays
+  outside the governed tree, so the op rejects the entry. A `Multikey`
+  value on any other path outside `/keys/` rejects the entry, whatever
+  codec the key carries.
 - An update op under `/keys/` MUST carry a `data` value whose payload
   decodes as one public `Multikey`. A `nil` or `str` value under
   `/keys/`, and a payload that decodes as no `Multikey`, reject the
@@ -499,21 +547,37 @@ A key publication is an update op whose target sits under `/keys/` and
 whose value carries one public `Multikey`. The possession rule binds
 every key publication:
 
-1. The proofs map of the entry MUST carry the possession proof of the
-   op, at the proof name `op/<i>/possession`, where `<i>` is the op
-   index of the key publication.
-2. The possession challenge is the SHA2-256 digest, exactly 32 octets,
-   of the domain context, the varuint op index, and the entry body, in
-   that order:
+1. The governing binding list of the entry MUST carry the standing
+   key-publication lock at the branch `/keys/`, and an entry that
+   publishes a key over a governing list without that binding, or with
+   any other lock at `/keys/`, rejects the entry.
+2. The proofs map of the entry MUST carry the possession proof of the
+   op, at the proof name `op/<i>/lock/<j>`, where `<i>` is the op index
+   of the key publication and `<j>` is the position of the `/keys/`
+   binding in the governing list. The possession proof is the run of
+   the decision rule over that op, not a proof of a separate channel.
+3. The possession challenge is the challenge of exactly 64 octets the
+   key-publication lock squeezes. The verifier of the lock absorbs the
+   entry body `/ctx/entry/body` under the label `entry`, the op index
+   of the op under the label `op`, and the published key under the
+   label `key`, each as the varbytes pair of label and value, and
+   squeezes the challenge under the label `possession`. The two
+   publications of one entry squeeze different challenges, because the
+   op index differs.
+4. The check rides `CheckPossessionVerify`, the transcript instruction
+   of tag `30`. The check compares the proofs-map value against the
+   published key over the challenge, with the possession context of the
+   log, `provenance-log/possession-v1`, as the provider context. A
+   failed check stops the run, so a run that reaches its closing
+   preimage check has passed the possession check, and the run reports
+   the pass that check earned.
 
 ```text
-<possession challenge> ::= SHA2-256(
-    "provenance-log/possession-v1" <varuint op index> <entry body> )
+<possession challenge> ::= squeeze( "possession",
+    absorb( "entry", <entry body> ),
+    absorb( "op", <varuint op index> ),
+    absorb( "key", <published key bytes> ) )   # 64 octets
 ```
-
-3. The proving key is the key that the op publishes. The verification
-   pass runs `check_possession_verify` over the challenge, and the
-   proof binds to the one entry it names.
 
 ### [The Reserved Names](#the-reserved-names)
 
@@ -697,11 +761,19 @@ carries governs the runs of the next entry:
    binding of the new list, and the proof `unbind/<k>/lock/<j>` for a
    removed binding of the previous list, where `<k>` is the index of
    the changed binding in its list.
-4. Every key publication runs with the proof `op/<i>/possession`, as
-   [The Possession Rule](#the-possession-rule) defines.
+4. Every key publication runs the possession proof of
+   [The Possession Rule](#the-possession-rule), through the binding at
+   `/keys/`, at the proof name `op/<i>/lock/<j>` of that run.
 
-The runs sit in ascending proof-name order on the wire and in the
-verification report.
+The proofs map keys the proof data by proof name, and the wire carries
+the map in ascending proof-name order. The schedule of the decision
+rule fixes the run order, not the proof names: the entry-authorization
+run goes first, then the op targets in op order, and then the binding
+changes in their list order; per target, the covering bindings run
+root first and then in binding position order. The verification
+report keeps one target's runs in the order that walks the target from
+its deepest binding toward the root, and the targets in proof-name
+order.
 
 ### [Reference Names](#reference-names)
 
@@ -714,11 +786,12 @@ validation kind. The three implementations share one interpreter:
 | Entry-authorization validation | the binding at `/` | none |
 | Binding validation | one binding of the governing list | `/ctx/entry/body`, `/ctx/proposed/<path>` |
 
-The possession proof of a key publication is not the proof data of a
-lock run: the verification pass checks it outside the transcript, per
-[The Possession Rule](#the-possession-rule). The `CheckPossessionVerify`
-instruction stays available to lock transcripts, where it counts with
-the other grant checks.
+The possession proof of a key publication is the proof of the lock run
+of the standing key-publication lock at `/keys/` over that op, per
+[The Possession Rule](#the-possession-rule). That lock's transcript
+carries the `CheckPossessionVerify` instruction, whose check runs over
+the possession context of the log and counts with the other grant
+checks.
 
 Each `Context` resolves these reference names:
 
@@ -808,6 +881,14 @@ only the sigil of SHA2-512. The sponge uses the active sponge mode of
 the build: Keccak-f1600 by default, SHAKE256 under `fips`. A proof
 verifies only in the mode that made it.
 
+Under the `pqc` build profile the provider carries the post-quantum
+codec policy of the multi-* family: every digest the provider hashes
+carries 64 octets, both the digest behind the MPC-in-the-head proofs
+and the digests of the `hash_data` step, and under `pqc` and `fips`
+together the MPC-in-the-head digest codec is SHA2-512. A proof made in
+one build profile does not verify in the other: a `pqc` build and a
+non-`pqc` build do not verify the proofs of each other.
+
 A stateful key, such as a Lamport-Merkle key, advances when it signs. The
 provider persists the advanced key before it releases the signature. The
 advance stays persisted when a later instruction of the run fails.
@@ -822,9 +903,12 @@ A producer builds an entry in this order:
    binding at `/`, run the prover of that binding's lock on the op, and
    store its proof data at the proof name of the run, for example
    `op/<i>/lock/<j>`.
-3. For each key publication, run the possession prover over the
-   challenge of the op, and store its proof data at the proof name
-   `op/<i>/possession`.
+3. For each key publication, run the prover of the standing
+   key-publication lock of the binding at `/keys/` over the op, and
+   store its proof data at the proof name of that run,
+   `op/<i>/lock/<j>`, where `<j>` is the position of the `/keys/`
+   binding in its governing list. The prover proves possession with
+   the published key, over the challenge the lock squeezes.
 4. For each added or replaced binding of the new list, and for each
    removed binding of the previous list, run the prover of the
    governing lock that the change run evaluates, and store its proof
@@ -894,17 +978,19 @@ verifier transcript:
   check_detached_signature           # [Success(0) or Failed]
 ```
 
-1. `check_combined_signature_verify` checks the inner Multisig of the
-   VLAD over the canonical container bytes of the genesis lock, by the
-   ephemeral public key. A pass stops the run with `Success(0)`.
-2. `check_detached_signature` checks the genesis entry proof
-   `/proofs/entry` over the challenge, by the same ephemeral public
-   key. A pass stops the run with `Success(1)`.
+1. `check_combined_signature_verify` is a verify form: it checks the
+   inner Multisig of the VLAD over the canonical container bytes of
+   the genesis lock, by the ephemeral public key. A pass pushes
+   nothing and the run continues. A fail is an evaluation error.
+2. `check_detached_signature` is a plain check: it checks the genesis
+   entry proof `/proofs/entry` over the challenge, by the same
+   ephemeral public key. It is the first check of the run, so a pass
+   pushes `Success(0)` and stops the run. A fail pushes `Failed`, and
+   the run ends without a pass.
 3. The two checks cover the two leaves of the ephemeral two-leaf key:
-   the genesis ceremony signs the combined message with leaf 0, and the
-   genesis entry proof with leaf 1. A genesis entry passes when the
-   first check passes, and ends with `Verified(None)` when both checks
-   fail.
+   the genesis ceremony signs the combined message with leaf 0, and
+   the genesis entry proof with leaf 1. A genesis entry passes with
+   `Success(0)` from the detached check.
 
 The prover transcript of the same container repeats the absorb and the
 squeeze, and signs with the handle that `signer` names:
@@ -985,11 +1071,12 @@ selects that handle: the primary key, or the recovery threshold key.
 
 #### [The Key-Publication Lock](#the-key-publication-lock)
 
-The key-publication lock checks a detached signature by one published
-key. A binding on a name-path under `/keys/` carries it. Its purpose is
-`KeyPublication`, and its family is `Signature`. It holds one check.
-The binding run binds the relative names `proof` and `key`: the proof
-data of the run, and the value that the op target writes.
+The key-publication lock checks the possession of one published key. A
+binding on the branch `/keys/` carries it, and an entry that publishes
+a key needs it in its governing list. Its purpose is `KeyPublication`,
+and its family is `Signature`. The binding run binds the relative names
+`proof`, `op-index`, and `key`: the proof data of the run, the op index
+of the op target, and the value that the op target writes.
 
 ```text
 public values:
@@ -997,47 +1084,74 @@ public values:
   1  reference  proof
   2  bytes      "entry"
   3  reference  /ctx/entry/body
-  4  bytes      "key"
-  5  reference  key
-  6  bytes      "sign-message"
-  7  reference  signer
+  4  bytes      "op"
+  5  reference  op-index
+  6  bytes      "key"
+  7  reference  key
+  8  bytes      "possession"
+  9  reference  signer
+  10 bytes      <varuint of the BLAKE3 codec>
 
 verifier transcript:
-  push(1)                            # [sig]
-  push(2)                            # [sig, "entry"]
-  push(3)                            # [sig, "entry", body bytes]
-  absorb                             # [sig]
-  push(4)                            # [sig, "key"]
-  push(5)                            # [sig, "key", key bytes]
-  absorb                             # [sig]
-  push(6)                            # [sig, "sign-message"]
-  squeeze                            # [sig, ch]
-  push(5)                            # [sig, ch, key bytes]
-  check_detached_signature           # [Success(0)] or [Failed]
+  push(2)                            # ["entry"]
+  push(3)                            # ["entry", body bytes]
+  absorb                             # []
+  push(4)                            # ["op"]
+  push(5)                            # ["op", op index]
+  absorb                             # []
+  push(6)                            # ["key"]
+  push(7)                            # ["key", key bytes]
+  absorb                             # []
+  push(8)                            # ["possession"]
+  squeeze                            # [ch]
+  dup                                # [ch, ch]
+  push(1)                            # [ch, ch, proof]
+  push(7)                            # [ch, ch, proof, key bytes]
+  check_possession                   # [ch] on both arms; the
+                                     # `CheckPossessionVerify` of
+                                     # tag `30` is a verify form over
+                                     # the possession context
+  dup                                # [ch, ch]
+  push(10)                           # [ch, ch, blake3 varuint]
+  hash                               # [ch, digest]
+  check_preimage                     # [Success(0)] on a pass,
+                                     # [ch, Failed] on a fail
+  pop                                # [Failed] popped on a fail
 ```
 
-A pass stops the run with `Success(0)`. A fail pushes `Failed` and ends
-the run, so `Verified(None)` and the lock does not pass.
+The possession check is a verify form: a fail stops the run, and a pass
+leaves the closure instructions to run. The closure duplicates the
+challenge, hashes it under the standing BLAKE3 codec of the lock, and
+checks the hash as the preimage of itself, which passes for every byte
+string the run reaches it with, so the run closes with one pass whose
+check count the schedule run reports. A run that reaches the closure
+has passed the possession check.
 
 The canonical pairs are constants of the build, so the binding that
 points at a published key carries the lock whose checks match the key
-suite. The MPC-in-the-head suites stay unimplemented in this release,
-and the listings above show the `Signature` family.
+suite. The listings above show the `Signature` family; the build
+carries the MPC-in-the-head suite of the multi-mpcith crate, whose
+digest the `pqc` profile of the build sizes, per [Evaluation
+Rules](#evaluation-rules).
 
-The prover transcript of the same container repeats the two absorptions
-and the squeeze, and signs with the handle of the published key:
+The prover transcript of the same container repeats the three
+absorptions and the squeeze, and proves possession with the handle of
+the published key:
 
 ```text
   push(2)                            # ["entry"]
   push(3)                            # ["entry", body bytes]
   absorb                             # []
-  push(4)                            # ["key"]
-  push(5)                            # ["key", key bytes]
+  push(4)                            # ["op"]
+  push(5)                            # ["op", op index]
   absorb                             # []
-  push(6)                            # ["sign-message"]
+  push(6)                            # ["key"]
+  push(7)                            # ["key", key bytes]
+  absorb                             # []
+  push(8)                            # ["possession"]
   squeeze                            # [ch]
-  push(7)                            # [ch, published key handle]
-  sign                               # [sig]
+  push(9)                            # [ch, published key handle]
+  prove_possession                   # [proof]
 ```
 
 #### [Lock Rules](#lock-rules)
@@ -1071,9 +1185,10 @@ accepted entry, from the foot to the head. It builds the proposed state
 from a copy of the committed state and the ops of the proposed entry.
 Then it verifies the proposed entry in this order:
 
-1. **Decode the entry.** The entry carries the wire version `6`, the
+1. **Decode the entry.** The entry carries the wire version `7`, the
    CID links, the VLAD, the op frames, the binding list in ascending
-   path order, and the proof data. A decode rejection rejects the
+   path order, the proof data at or under the proof cap of 256, and no
+   wire version earlier than `7`. A decode rejection rejects the
    entry.
 2. **Run the acceptance gate.** The gate applies the entry ops to a
    copy of the committed state, applies [The Keys Rule](#the-keys-rule)
@@ -1088,24 +1203,27 @@ Then it verifies the proposed entry in this order:
    genesis validation runs the genesis lock of the VLAD instead, and
    it runs the genesis context, whose names [Reference
    Names](#reference-names) lists.
-4. **Run the possession checks.** For each key publication of the
-   entry, in entry order, the pass checks the possession proof over
-   the challenge of the op. A rejected possession proof rejects the
-   entry.
-5. **Run the op and binding runs.** Every other binding of every
-   collection runs over its op target or its binding change, in the
-   ascending proof-name order. Every run MUST return
+4. **Run the op and binding runs.** The entry-authorization run goes
+   first. Every other binding of every collection runs over its op
+   target or its binding change, in the schedule order: the op targets
+   in op order, then the binding changes in their list order; per
+   target, the covering bindings run root first and then in binding
+   position order. The run of the binding at `/keys/` over a key
+   publication checks the possession proof of that op, per [The
+   Possession Rule](#the-possession-rule). Every run MUST return
    `Verified(Some(pass))`; a run that ends without a pass rejects the
-   entry.
+   entry. The first failed run rejects the entry, with the run name in
+   the error, and no run of the entry follows it.
 
 Each run evaluates as a verifier over an empty stack, with a fresh
 sponge and a check count of zero. One provider serves the runs, and the
 one-time ledger of [One-Time Leaf Rules](#one-time-leaf-rules) threads
 across them: a leaf position that one run consumed rejects every later
-run of the same entry. The order of the runs does not change the
-decision: every run reads the committed state, the proposed state, and
-the governing bindings, whose contents the schedule cannot change. A
-failure at any step rejects the entry, and the site commits the entry
+run of the same entry. The runs replay on the schedule order, and the
+schedule is the only part of the evaluation whose order a caller may
+choose, with the choice canonical: every run reads the committed state,
+the proposed state, and the governing bindings, whose contents the
+schedule cannot change. A failure at any step rejects the entry, and the site commits the entry
 only after every step passes, takes its binding list as the next
 governing list, and takes its state as the next committed state.
 
@@ -1153,7 +1271,11 @@ selects the lower count. Assume that an attacker steals the primary key
 and publishes an entry at sequence number `n`. The recovery key holders
 make a competing entry at sequence number `n` with a threshold proof. That
 entry wins, and the entry of the attacker is rejected. The recovery entry
-can then rotate `/keys/primary` to a new key.
+rotates the standing keys: it publishes a fresh recovery key and a fresh
+primary key, per [Forced Recovery Using
+Priority](#forced-recovery-using-priority). The released implementation
+builds the threshold recovery proof from the share protocol that the
+same section defines.
 
 ### [The Canonical Genesis Construction](#the-canonical-genesis-construction)
 
@@ -1163,9 +1285,18 @@ aborted ceremony publishes nothing.
 
 1. Make the standing keys of the log: the primary key pair, and the
    recovery t-of-n Lamport threshold share set. The shares are real
-   material in the possession of the holders.
-2. Make the ephemeral depth-1 Lamport-Merkle key pair. It has two leaves,
-   leaf 0 and leaf 1, and it signs exactly two signatures.
+   material in the possession of the holders. The ceremony mints both
+   standing keys over the Lamport² suite of the build: the
+   `lamport-merkle-blake3-512` rows of the multi-codec table in the
+   standard build, and the `lamport-merkle-sha2-512` rows in a `fips`
+   build. Both suites carry the 64-octet digest, and both keys sit at
+   depth 1, each with exactly two one-time leaves. The recovery key
+   splits to its t-of-n threshold share set: one Shamir share of the
+   key's preimage material per holder, each share carrying its own
+   leaf state behind the private-key share codec of the suite.
+2. Make the ephemeral depth-1 Lamport-Merkle key pair of the same
+   suite. It has two leaves, leaf 0 and leaf 1, and it signs exactly
+   two signatures.
 3. Make the genesis lock of [The Genesis Lock](#the-genesis-lock) with the
    ephemeral public key as its bytes value.
 4. Sign the canonical bytes of the genesis lock container with leaf 0, as
@@ -1178,18 +1309,23 @@ aborted ceremony publishes nothing.
    - op `0`, the `Update` of `/keys/primary` that publishes the primary
      `Multikey` bytes, and op `1`, the `Update` of `/keys/recovery` that
      publishes the recovery `Multikey` bytes
-   - the binding list whose single binding is the binding at `/` to the
-     genesis lock. The ceremony binds no other lock.
+   - the binding list whose two bindings are the binding at `/` to the
+     genesis lock, and the binding at `/keys/` to the standing
+     key-publication lock of the build. The ceremony binds no other
+     lock.
    - an empty proofs map
 6. Run the possession prover of each published key: leaf 0 of the key
-   signs the challenge that the entry body and the op index derive.
-   Store the proofs at `op/0/possession` and `op/1/possession`. The
-   proofs leave the leaf-1 states of the two standing keys, and the
-   ceremony publishes those states as the first successors of the keys.
+   signs the possession proof, as the key-publication lock of step 5
+   orders it, over the challenge that the entry body, the op index,
+   and the published key derive. The proofs of the two publications
+   run at the run names of the `/keys/` binding over the two ops,
+   `op/0/lock/1` and `op/1/lock/1`. The proofs leave the leaf-1 states
+   of the two standing keys, and the ceremony publishes those states
+   as the first successors of the keys.
 7. Run the genesis prover transcript. Its `sign` uses leaf 1 of the
-   ephemeral key and stores the proof at `/proofs/entry`. The proofs map
-   of the entry holds exactly three proofs: `entry`,
-   `op/0/possession`, and `op/1/possession`.
+   ephemeral key and stores the proof at `/proofs/entry`. The proofs
+   map of the entry holds exactly three proofs: `entry`,
+   `op/0/lock/1`, and `op/1/lock/1`.
 8. Zeroize the ephemeral secret after the second signature. The secret is
    never persisted, and no ephemeral successor leaves the ceremony.
 9. Validate the entry through [Verification of an
@@ -1237,11 +1373,18 @@ The owner of a log can delegate write access through the binding at
 
 1. An `Update` op that publishes the key of the delegate under `/keys/`,
    for example `/keys/mike`. The op is a key publication, so the entry
-   carries the possession proof `op/<i>/possession` of the delegate key.
+   carries the possession proof of the delegate key, at the run name of
+   the `/keys/` binding over that op, `op/<i>/lock/<j>`.
 2. A binding change at `/` that replaces the binding at `/` with a
-   delegating entry-authorization lock. The change run evaluates the
-   governing binding at `/`, and the owner signs the proof data of the
-   run, named `bind/0/lock/0`.
+   delegating entry-authorization lock. A binding change at `/` takes
+   no bind run: the schedule of [Verification of an
+   Entry](#verification-of-an-entry) requires no bind run for a change
+   at the root, because the binding at `/` runs one time per entry, as
+   the entry-authorization run. That run evaluates the governing
+   binding at `/` over the entire entry, and the owner signs its proof
+   data, at the proof name `entry`. Under the exact-proofs rule, a
+   proof that no run of the entry requires, such as a proof named
+   `bind/0/lock/0` for a change at `/`, rejects the entry.
 
 The delegating lock keeps the two standing checks first. It adds the
 `over over` pair after the `pop` that follows a failed recovery check,
@@ -1312,6 +1455,39 @@ The recovery proof gets `Success(0)`, and the attacker's proof gets
 Entries](#resolving-competing-entries). It can rotate the compromised key,
 mark it as revoked, and publish a new primary key. The chain of trust of
 the log does not break.
+
+The released implementation builds that threshold proof from two share
+forms. Each holder of the recovery key holds one Shamir share of the
+key's preimage material, as one key-split share behind the private-key
+share codec of the suite, with the leaf state of its own signature
+path. A holder signs the entry challenge of the standing
+entry-authorization lock with its share: the share sign returns the
+signature share together with the advanced share state in memory, the
+holder persists the advanced state, and the record of the log rejects
+a leaf the signature of a stale share would replay. The holders pass
+at least `threshold` signature shares that sign over one entry
+message, and the combination joins them, through the threshold view
+and its `combine` step of the multi-sig crate, into the full
+merkle-Lamport signature of the leaf the shares signed: the `Multisig`
+the recovery check verifies, which the entry build stages as the
+`/proofs/entry` proof. A share of a foreign codec, shares that sign
+over more than one entry message, and a set below the threshold reject
+the combination.
+
+A recovery-authorized entry rotates the standing keys of the log. The
+entry MUST publish a fresh `/keys/recovery` and a fresh `/keys/primary`,
+each through its own update op, and the possession runs of the entry
+prove both published keys. An entry that passes on the recovery check
+and publishes no fresh recovery key, or no fresh primary key, rejects
+with the rotation error the implementation reports,
+`RecoveryWithoutRotation`. The fresh recovery key of a committed
+recovery key of the ceremony suite carries the same public key codec,
+so the tier of the key holds and the next round's share split can ride
+the fresh key. A standing recovery key outside the ceremony suite
+carries no threshold tier, and its fresh replacement needs the
+multikey decode alone, never a downgrade of a tier it does not carry.
+A published value that decodes as no multikey rejects the entry in
+either case.
 
 This recovery is a digital "social recovery". Your friends make the
 threshold signature together, and you get back control over your log.
@@ -1386,10 +1562,6 @@ forking a provenance log takes two steps:
    genesis lock alone, and the child genesis publishes its own
    `/keys/primary` and `/keys/recovery`, each with the possession proof
    of its op.
-
-A reader can confirm the fork in both directions. The parent log names the
-child VLAD under `/forks/child1/vlad`, and the child log names the parent
-VLAD under `/parent`.
 
 A reader can confirm the fork in both directions. The parent log names the
 child VLAD under `/forks/child1/vlad`, and the child log names the parent

@@ -19,7 +19,10 @@ This specification is subject to the [Community Specification License 1.0][COMMU
     1. [Key Comment](#key-comment)
     2. [Attributes](#attributes)
     3. [Secret Keys](#secret-keys)
-    4. [Payload Values](#payload-values)
+    4. [Stateful Signature Keys](#stateful-signature-keys)
+    5. [The BLAKE3-512 Rows](#the-blake3-512-rows)
+    6. [The `pqc` Build Profile](#the-pqc-build-profile)
+    7. [Payload Values](#payload-values)
 4. [Examples](#examples)
     1. [An Encrypted EdDSA Secret Key](#an-encrypted-eddsa-secret-key)
     2. [A Secp256k1 Public Key](#a-secp256k1-public-key)
@@ -69,8 +72,11 @@ unencrypted public keys and both encrypted and unencrypted secret keys. The
 attributes also support storing the encrypted key cipher and key derivation
 functions so that the encryption key can be recreated from a secret. There are
 also attributes used to support threshold signing key splitting and
-recombining, and the structured payload values and their two forms of
-[Payload Values](#payload-values).
+recombining, the tree depth of the stateful signature keys of
+[Stateful Signature Keys](#stateful-signature-keys), the scheme policy
+of the post-quantum build of [The `pqc` Build
+Profile](#the-pqc-build-profile), and the structured payload values and
+their two forms of [Payload Values](#payload-values).
 
 ### [Normative References](#normative-references)
 
@@ -272,6 +278,95 @@ encryption method was used as well as the key derivation method and parameters.
 
 This applies to both symmetric keys as well as the secret key part of a public
 key pair.
+
+### [Stateful Signature Keys](#stateful-signature-keys)
+
+The XMSS keys and the Merkle-Lamport keys are stateful: every signature
+consumes one one-time leaf, and an implementation that reuses a leaf
+turns the second signature of that leaf into a forgery risk. This
+specification carries the state in two places: the `Depth` attribute of
+[Attributes](#attributes) carries the tree depth, and the key state on
+the wire carries the next leaf index. The decoder rejects a key whose
+attribute depth and wire depth disagree.
+
+The signing rules of a stateful key:
+
+- A plain `sign` call rejects with `Error::UnsupportedAlgorithm`. The
+  reference implementation refuses the XMSS keys and the Merkle-Lamport
+  keys on that path: a signature of a leaf whose advanced state the
+  caller did not persist is a replay risk, so the path that returns a
+  signature and no state stays closed.
+- `sign_advance` is the only signing path of a stateful key. It signs
+  with the next unused leaf, and it returns the signature together with
+  the advanced key. The signature carries the `Depth` attribute of the
+  tree, and the signer MUST persist the advanced key before it releases
+  the signature.
+- A spent key, one whose next leaf index has reached the capacity of
+  its tree, rejects with `SignError::SpentSigningKey` instead of a
+  signature. A depth-1 Merkle-Lamport key carries exactly two one-time
+  leaves: the first sign consumes leaf `0`, the second consumes leaf
+  `1`, and a third sign rejects.
+- A private-key share of a split Merkle-Lamport key is itself stateful.
+  The share signs its next leaf, at the leaf index its state carries,
+  and it returns the signature share together with the share state of
+  the advanced next leaf index. The caller persists that state the same
+  way, and a spent share rejects with the same structured error.
+
+### [The BLAKE3-512 Rows](#the-blake3-512-rows)
+
+The multicodec table carries the BLAKE3-512 rows of the Lamport and
+the Merkle-Lamport families:
+
+| Value | Sigil |
+|-------|-------|
+| the Lamport BLAKE3-512 public key | `0x1a1f` |
+| the Lamport BLAKE3-512 private key | `0x1a2f` |
+| the Lamport BLAKE3-512 private-key share | `0x1a3f` |
+| the Lamport BLAKE3-512 signature | `0x1a4f` |
+| the Lamport BLAKE3-512 signature share | `0x1a5f` |
+| the Merkle-Lamport BLAKE3-512 public key | `0x1a6f` |
+| the Merkle-Lamport BLAKE3-512 private key | `0x1a7f` |
+| the Merkle-Lamport BLAKE3-512 private-key share | `0x1a8f` |
+| the Merkle-Lamport BLAKE3-512 signature | `0x1a9f` |
+| the Merkle-Lamport BLAKE3-512 signature share | `0x1aaf` |
+
+BLAKE3-512 is a 64-octet digest. The key shares of the rows split with
+Shamir over the galois field of 256 elements. The `signature_codec`
+mapping of the reference implementation returns for every private-key
+codec of a row the signature codec of the same row, and for every
+private-key share the signature share of the same row.
+
+The Merkle-Lamport BLAKE3-512 rows at depth 1 are the standing key
+suite of the canonical genesis of the provenance-log specification in
+the standard build; a `fips` build mints the same keys of the
+Merkle-Lamport SHA2-512 rows.
+
+### [The `pqc` Build Profile](#the-pqc-build-profile)
+
+The `pqc` build profile forwards to the `pqc` feature of the
+`multi-hash` crate, so a `pqc` build of every crate that follows the
+multi-* family agrees on the digest policy. The profile rejects these
+codecs on key generation and on every view dispatch, with the
+`AttributesError::UnsupportedCodec` error that carries the codec:
+
+- the classical schemes: Ed25519, X25519, secp256k1, the NIST curves,
+  RSA, and BLS12-381 with its key shares
+- every classical and post-quantum hybrid signature scheme, and every
+  classical and post-quantum hybrid KEM: the X25519 hybrids with
+  SNTRUP761, ML-KEM-768, Classic McEliece 348864, and FrodoKEM-640 in
+  its AES and SHAKE forms
+- the 256-bit rows of the Lamport and the Merkle-Lamport families
+- the SHAKE128 rows
+- every XMSS row: every XMSS codec hashes with SHA2-256
+
+The post-quantum schemes and the 384/512-bit rows of the Lamport and
+Merkle-Lamport families stay, the BLAKE3-512 rows of [The BLAKE3-512
+Rows](#the-blake3-512-rows) with them. The generic key-generation list
+is empty in a `pqc` build, because every codec of that list is
+classical; the post-quantum key codecs live in their own family lists.
+A `pqc` build of this crate and a `pqc` build of the Multi-Sig
+specification exclude the same codecs, so keys and signatures agree on
+the scheme policy.
 
 ### [Payload Values](#payload-values)
 

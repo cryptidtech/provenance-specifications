@@ -19,6 +19,8 @@ This specification is subject to the [Community Specification License 1.0][3].
     1. [Signature Message](#signature-message)
     2. [Attributes](#attributes)
     3. [Payload Values](#payload-values)
+    4. [Supported Signature Codecs](#supported-signature-codecs)
+    5. [The `pqc` Build Profile](#the-pqc-build-profile)
 4. [Examples](#examples)
     1. [An EdDSA Multi-Sig](#an-eddsa-multi-sig)
     2. [A BLS12-381 G1 Multi-Sig Share](#a-bls12-381-g1-multi-sig-share)
@@ -63,7 +65,9 @@ from Multi-Key values and data to be signed.
 
 This version of the Multi-Sig specification defines attributes for signature
 data, payload encoding, and threshold signature shares, and defines the two
-payload forms of [Payload Values](#payload-values).
+payload forms of [Payload Values](#payload-values). It names the signature
+codecs the reference implementation dispatches, and the `pqc` build profile
+that narrows the lists.
 
 ### [Normative References](#normative-references)
 
@@ -223,6 +227,64 @@ stays available through the sealed encoders.
 The `Multisig` type of the `multisig` schema carries one BARE message:
 the codec varuint, the message as one data field, and the attribute
 table as a map from the attribute value to the attribute data.
+
+### [Supported Signature Codecs](#supported-signature-codecs)
+
+The reference implementation dispatches a signature codec from one of
+two lists: the list of signature codecs, and the list of signature
+share codecs. The list of signature codecs carries:
+
+- the post-quantum signature schemes: SLH-DSA, ML-DSA, FN-DSA, and MAYO
+- the elliptic-curve and the RSA schemes: EdDSA, ECDSA, RS256, and the
+  BLS12-381 G1 and G2 rows
+- the classical and post-quantum hybrids: Ed25519 coupled to MAYO,
+  ML-DSA, and FN-DSA, and BLS12-381 G1 coupled to ML-DSA, FN-DSA, and
+  MAYO
+- the hash-based schemes: the XMSS rows, which hash with SHA2-256, and
+  the Lamport and the Merkle-Lamport rows of the multicodec table
+
+The list of signature share codecs carries the BLS12-381 G1 and G2
+share rows and the Merkle-Lamport signature share rows.
+
+The multicodec table carries four BLAKE3-512 rows of the Lamport and
+Merkle-Lamport families, with these values:
+
+| Value | Sigil |
+|-------|-------|
+| the Lamport BLAKE3-512 signature | `0x1a4f` |
+| the Lamport BLAKE3-512 signature share | `0x1a5f` |
+| the Merkle-Lamport BLAKE3-512 signature | `0x1a9f` |
+| the Merkle-Lamport BLAKE3-512 signature share | `0x1aaf` |
+
+No default build carries any of the four rows in either list: the
+BLAKE3-512 rows are dispatched only by the lists of the `pqc`
+profile. In a `pqc` build, the signature list carries the signature
+rows `0x1a4f` and `0x1a9f`, and the share list carries the share row
+`0x1aaf`. The share row `0x1a5f` is dispatched only too, and it rides
+no list in any build: the share dispatch of the Lamport view accepts
+its codec, and no signature share list carries it.
+
+BLAKE3-512 signs a 64-octet digest. A signature that rides a
+Merkle-Lamport codec carries its tree depth in the `Depth` attribute of
+[Attributes](#attributes), and the signature wire data carries the same
+depth octet behind the codec, which the decoder cross-checks.
+
+### [The `pqc` Build Profile](#the-pqc-build-profile)
+
+The `pqc` build profile forwards to the `pqc` feature of the
+`multi-hash` crate, so a `pqc` build of every crate that follows the
+multi-* family agrees on the digest policy. In a `pqc` build the two
+lists narrow, and a build or a dispatch of a codec outside them rejects
+with the `AttributesError::UnsupportedCodec` error, whose value carries
+the codec:
+
+- the signature list carries the post-quantum signature schemes and, of
+  the hash-based families, the 384/512-bit rows of the Lamport and the
+  Merkle-Lamport families, with the BLAKE3-512 rows among them
+- the share list carries only the Merkle-Lamport signature share rows
+  of those families
+- the classical schemes, the hybrids, the BLS12-381 rows, the XMSS
+  rows, the 256-bit rows, and the SHAKE128 rows leave both lists
 
 ## [Examples](#examples)
 

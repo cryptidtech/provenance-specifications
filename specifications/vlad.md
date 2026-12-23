@@ -295,16 +295,59 @@ reading the `Multisig`. After decoding, the VLAD is validated: the inner
 the verifier multiproof container form (the `multiproof-evidence` sigil,
 the container version `66`).
 
+One multiformats byte string is exactly one VLAD. The decode refuses
+to drop unparsed octets silently: the `TrailingData` error of the
+multi-codec crate carries the consumed and the remaining octet counts
+and tells the caller to switch to the stream form. The
+`TryDecodeFrom` form of the multiformats feature carries the stream
+semantics: its return carries the decoded value together with the rest
+of its input, for the inputs that carry more than one value.
+
 A VLAD may be multibase-encoded for text representation. The preferred base
 encoding is `Base32Lower`. The `EncodedVlad` type (from `multi-vlad`) handles
 multibase encoding and decoding.
 
 ### [Verification](#verification)
 
-A VLAD is verified by checking the signature in the inner `Multisig` against
-the ephemeral public key. The `Vlad::verify(&self, mk: &Multikey)` method
-performs this check. It calls `mk.verify_view()` and verifies the `Multisig`
-signature over the container message.
+A VLAD is verified against the ephemeral public key with the
+`Vlad::verify(&self, mk: &Multikey)` method of the reference
+implementation. It runs these gates in order:
+
+1. A null VLAD rejects with the `Null` error before any other check.
+   The sentinel carries no signature, so nothing about it could
+   verify. The decode and `Vlad::validate` keep accepting the
+   sentinel, so a provenance log that carries a null VLAD still
+   decodes, and the log layer rejects it as an identifier.
+2. The validation of [Container-Form
+   Validation](#container-form-validation) runs before any signature
+   check.
+3. Under the `pqc` build profile, the Lamport² allowlist gates the
+   signature codec and the key before any signature check.
+4. The signature codec of the combined `Multisig` MUST be the signature
+   codec the `multi_key::signature_codec` function reports for the
+   verification key. A mismatch rejects with `CodecMismatch`, which
+   carries both codecs, before any signature check.
+5. The verification view of the key verifies the `Multisig` signature
+   over the container message.
+
+Under the `pqc` build profile the allowlist carries only the
+merkle-Lamport keys of depth 1 and the merkle-Lamport signatures of
+the seven 384/512-bit digest rows: SHA2-384, SHA2-512, SHA3-384,
+SHA3-512, Blake2b-512, BLAKE3-512, and Shake256. A key of another
+codec rejects with `KeyNotAllowed`, and a signature of an allowed
+codec from a deeper tree rejects the same way. The decode stays
+permissive in both build profiles: the wire form runs the structural
+checks alone, so a VLAD whose signature rides a codec the allowlist
+refuses still decodes, and `Vlad::validate`, `Vlad::verify`, and the
+builder reject on the checks.
+
+The reference builder refuses the stateful key codecs on the stateless
+path. The merkle-Lamport keys and the XMSS keys consume one leaf per
+signature, so a stateless build on them could never hand the consumed
+state back: `Builder::try_build` rejects with `StatefulKey`, which
+carries the key codec, before any sign call.
+`Builder::try_build_advance` is the stateful path, and it returns the
+advanced key state next to the VLAD.
 
 This proves the VLAD was created by someone who held the private half of the
 ephemeral key pair.

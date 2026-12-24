@@ -112,10 +112,12 @@ Version 1.4.0 amends the container form and the genesis lock:
 - The message is the genesis lock of the [Provenance Logs
   Specification][10]. Leaf 0 of the ephemeral key signs the genesis lock
   container, combined. That signature is the VLAD.
-- The genesis lock checks the VLAD against `/ctx/container` with
-  `check_combined_signature_verify`. Then it checks the detached
-  ephemeral signature over the challenge that it derives from `/entry`.
-  It absorbs `/entry` under the label `"entry"` and squeezes a 64-byte
+- The genesis lock is the verifier-only container of the genesis
+  ceremony, and it carries no prover transcript. The log verifies the
+  combined signature of the VLAD with the ephemeral key the container
+  carries. Then the lock checks the detached ephemeral signature over
+  the challenge that it derives from `/entry`. It absorbs `/entry`
+  under the label `"entry"` and squeezes a 64-byte
   `"sign-message"` challenge.
 - `/entry` is the proposed genesis entry, except the entry-authorization
   proof `/proofs/entry`. It holds the VLAD, the ops, the locks, and the
@@ -157,17 +159,19 @@ which can be found in the [provenance logs specification][10].
   is empty and whose signature is over an externally supplied message.
 
   A combined multisig is admissible only as a container-internal identity
-  commit: its embedded message is the executing container's canonical
-  verifier-container bytes, compared byte for byte and fail-closed. Every
-  other signature use stays detached. The VLAD is the identity commit, and
-  the genesis authorization is detached.
+  commit: its embedded message is the verifier-only genesis lock
+  container of the log's genesis ceremony, compared byte for byte and
+  fail-closed. The log verifies the signature with the ephemeral key the
+  container carries. Every other signature use stays detached. The VLAD
+  is the identity commit, and the genesis authorization is detached.
 
 **First-Lock Container**
 : The verifier multiproof container of the [Multi-Proof
-  Specification][11] that the provenance log runs as the
-  entry-authorization lock of the genesis (first) entry. This container is
-  the genesis lock. The VLAD carries the first-lock container as the
-  `message` field of its inner `Multisig`.
+  Specification][11] that the provenance log runs over the
+  genesis (first) entry: the genesis lock. The container carries no
+  prover transcript. The VLAD carries the first-lock container as the
+  `message` field of its inner `Multisig`, and the log verifies its
+  signature with the ephemeral key the container carries.
 
 **Ephemeral Key Pair**
 : A cryptographic key pair the genesis ceremony mints for the sole purpose
@@ -235,10 +239,11 @@ The signature is over the message.
 A detached signature (empty `message` field) is invalid for a VLAD. A VLAD
 with a detached `Multisig` MUST be rejected by the decoder. A combined
 `Multisig` is admissible only as a container-internal identity commit: a
-combined `Multisig` whose embedded message is not the executing
-container's canonical verifier-container bytes MUST be rejected, and a
-combined `Multisig` presented outside the identity-commit scope MUST be
-rejected. The comparison is byte for byte and fails closed.
+combined `Multisig` whose embedded message is not the verifier-only
+genesis lock container of the log's genesis ceremony MUST be rejected,
+and a combined `Multisig` presented outside the identity-commit scope
+MUST be rejected. The log verifies the signature with the ephemeral key
+the container carries. The comparison is byte for byte and fails closed.
 
 ### [Container-Form Validation](#container-form-validation)
 
@@ -364,12 +369,13 @@ carries the enforcement duty:
   container that runs is the container the VLAD signed.
 - A provenance log MUST reject the null VLAD as its identifier.
 - A provenance log MUST check leaf 0 first and leaf 1 second in the
-  genesis binding. Leaf 0 is the combined identity commit. The genesis
-  lock checks it with `check_combined_signature_verify` against
-  `/ctx/container`, the canonical bytes of the executing container.
-  Leaf 1 is the detached genesis authorization. The genesis lock checks it
-  with `check_detached_signature` over the 64-byte challenge that the run
-  derives from `/entry`.
+  genesis binding. Leaf 0 is the combined identity commit. The log
+  checks it natively: it reads the container bytes out of the VLAD's
+  message, rebuilds the canonical verifier-only container byte for
+  byte, and verifies the signature with the ephemeral key the
+  container carries. Leaf 1 is the detached genesis authorization. The
+  genesis lock checks it with `check_detached_signature` over the
+  64-byte challenge that the run derives from `/entry`.
 - A provenance log MUST reject a detached signature that uses the leaf of
   the VLAD.
 
@@ -447,15 +453,18 @@ exactly two signatures:
    container version tag `66`. Its purpose is
    `EventAuthorization`. Its public values hold the ephemeral public key,
    and its transcript is the genesis lock transcript of the [Provenance
-   Logs Specification][10].
+   Logs Specification][10]. The container carries no prover transcript:
+   the published lock is the verifier-only container of the log's
+   genesis ceremony.
 3. Sign the canonical bytes of the genesis lock container with leaf 0 of
    the ephemeral key. This creates a combined `Multisig` whose embedded
    message is the container bytes.
 4. Prefix the leaf-0 `Multisig` with the VLAD sigil (`0x1207`, encoded as
    the varuint `0x87 0x24`). This produces the multiformat-encoded VLAD
    value. `vlad.message()` is the genesis lock.
-5. Build the genesis entry with the VLAD. The genesis prover run absorbs
-   `/entry` under the label `"entry"`. Then it squeezes the 64-byte
+5. Build the genesis entry with the VLAD. The prover run of the local
+   prover twin absorbs `/entry` under the label `"entry"`. Then it
+   squeezes the 64-byte
    `"sign-message"` genesis challenge. Leaf 1 of the ephemeral key signs
    that challenge, detached. This is the genesis authorization, and the
    entry stores it at `/proofs/entry`.
@@ -478,19 +487,21 @@ provenance log. The linkage is the two-leaf genesis binding. It is
 bidirectional and unforgeable.
 
 Leaf 0 is the combined multisig whose embedded message is the canonical
-bytes of the genesis lock container. The log seeds its first lock from
-`vlad.message()`. The genesis lock is the entry-authorization lock of the
-genesis entry. The genesis entry binds the standing entry-authorization
-lock to `/entry` for the later entries.
+bytes of the genesis lock container, and the container carries no prover
+transcript. The log seeds its first lock from `vlad.message()`. The
+entry-authorization run of the genesis entry runs the genesis lock, and
+the binding at `/` of the genesis entry carries the standing
+entry-authorization lock that authorizes the later entries.
 
-The genesis lock runs these checks in order:
+The log checks leaf 0 natively, before any run: it decodes the
+verifier-only container out of the VLAD's message, rebuilds the
+canonical container byte for byte, and verifies the combined signature
+with the ephemeral key the container carries. A failure rejects the
+log with an error.
 
-1. It pushes `/ctx/vlad/multisig`, `/ctx/container`, and the ephemeral
-   public key. Then it runs `check_combined_signature_verify`. The check
-   confirms that the embedded message of the VLAD equals `/ctx/container`
-   byte for byte, and that the ephemeral key made the signature. A failure stops
-   the run with an error.
-2. It pushes `/proofs/entry` and absorbs `/entry` under the label
+The genesis lock runs one check:
+
+1. It pushes `/proofs/entry` and absorbs `/entry` under the label
    `"entry"`. Then it squeezes the `"sign-message"` challenge with the
    length 64. Then it pushes the ephemeral public key and runs
    `check_detached_signature`. A pass ends the run with `Success(0)`.
@@ -512,14 +523,16 @@ entry, because only the ephemeral key passes the genesis lock.
 
 The VLAD does not depend on `provenance-log`. The VLAD carries the genesis
 lock as opaque bytes. It validates the container form only through its
-three header fields: the `multiproof-evidence` sigil (`0xd04001`), the
-container version `66`. It does not run the
+two header fields: the `multiproof-evidence` sigil (`0xd04001`), and
+the container version `66`. It does not run the
 transcript.
 
-`provenance-log` runs the genesis lock. Its genesis-validation `Context`
-binds the names `/ctx/vlad/multisig` and `/ctx/container`. It resolves the
-other references of the transcript, and its provider runs the checks. The
-run lives in `provenance-log`, not in `multi-vlad`.
+`provenance-log` runs the genesis lock. The log checks the combined
+signature of the VLAD natively, with the ephemeral key the canonical
+container carries. Its genesis-validation `Context` binds no `/ctx`
+name: the references of the transcript resolve through the reserved
+names of the run alone, and the provider of the log runs the one
+check. The run lives in `provenance-log`, not in `multi-vlad`.
 
 [0]: https://cryptid.tech
 [1]: https://github.com/cryptidtech/provenance-specifications/

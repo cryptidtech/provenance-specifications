@@ -107,8 +107,9 @@ programs. This version (0.1.0) replaces that model. The changes are:
 - **Binding lists.** Each entry carries a complete binding list. A binding
   pairs one name path with one verifier `Multiproof`, the lock. The
   binding at `/` carries the `EventAuthorization` purpose, and every
-  collection holds a grant. The genesis entry carries the genesis lock of
-  the VLAD at `/`.
+  collection holds a grant. The genesis entry binds the standing
+  entry-authorization lock at `/`, and the VLAD of the log commits the
+  genesis lock whose one check the genesis proof carries.
 - **Context names.** A value that is not a store name has a virtual name
   under the reserved prefix `/ctx`. One `Context` implementation for each
   validation kind binds these names.
@@ -138,7 +139,9 @@ programs. This version (0.1.0) replaces that model. The changes are:
 - **The `pqc` profile.** With the `pqc` feature of the build, the
   MPC-in-the-head proofs and the digests the provider hashes carry 64
   octets, a `pqc` build and a non-`pqc` build do not verify the proofs
-  of each other.
+  of each other. The released build carries the profile by default:
+  the default feature set of the `provenance-log` crate names the
+  `pqc` profile.
 - **The keys rule.** An update whose value decodes as a `Multikey` sits
   under `/keys/`, and an update under `/keys/` carries a public `Multikey`.
 - **The possession rule.** An op that writes a public `Multikey` under
@@ -152,17 +155,20 @@ programs. This version (0.1.0) replaces that model. The changes are:
 - **Recovery-first priority.** The standing entry-authorization lock checks
   the recovery threshold key first and the primary key second. A recovery
   proof wins over a primary-key proof.
-- **Canonical prover and verifier pairs.** This document defines three
-  fixed lock transcripts, each with its prover. They are the genesis lock,
-  the standing entry-authorization lock, and the key-publication lock.
+- **Canonical prover and verifier pairs.** This document defines the
+  fixed lock transcripts. They are the genesis lock, a verifier-only
+  container whose table carries no prover, and the standing
+  entry-authorization lock and the key-publication lock, each with its
+  prover.
 - **The ladder.** The winner ladder for competing entries starts with the
   check count of the entry-authorization run.
 - **CID links.** The previous link, the lipmaa link, the entry address,
   and the log links are CIDs of IPFS [CID version 1][13]. Every link whose
   digest names an entry carries the `provenance-log-entry` target codec,
   and the null links carry the null CID. The wire is the multiformats form
-  alone, and the wire version is 7. Wire version 7 does not read wire
-  version 6.
+  alone, and the wire version is 8. Wire version 8 does not read wire
+  version 7: a version-7 log does not verify in a wire-8 implementation,
+  and it needs a new genesis, because no migration ships.
 - **One-time leaf rules.** The provider enforces distinct leaves in one run.
   It rejects a leaf reuse, and it persists each key advance before it
   releases a signature.
@@ -311,7 +317,7 @@ Provenance Logs support the following list of features:
   proofs map holds the proof data of those runs.
 * Serialization in multiformats terms alone: the wire opens with the
   `provenance-log-entry` codec, the links are CIDs, and the wire version
-  is 7.
+  is 8.
 
 ### [Entry](#entry)
 
@@ -333,11 +339,12 @@ address of an entry is the address that its complete canonical wire
 digests, and the site recomputes it.
 
 The wire opens with the `provenance-log-entry` codec and carries the
-wire version `7` alone. The version `6` and every earlier version reject
-at decode. The wire is the multiformats form alone, and a version-7
+wire version `8` alone. The version `7` and every earlier version reject
+at decode. The wire is the multiformats form alone, and a version-8
 read carries no read of an earlier wire: a log whose entries carry the
-wire version `6` decodes in no wire-7 implementation, and it needs a
-new genesis entry. There is no migration.
+wire version `7` decodes in no wire-8 implementation, and it needs a
+new genesis. Recreate the log from a fresh genesis ceremony, because no
+migration ships.
 
 The proofs map of an entry carries at most 256 proofs. The builder
 counts the proof names the schedule requires before it signs, the
@@ -375,13 +382,13 @@ positions of the vector below carry the null link struct, with the
 `identity` target codec and the null multihash behind it. The readable
 wire test of the released `provenance-log` pins the readable form of a
 store-only entry over the null links at
-`tests/serde_multiformats_readable.rs:27`, copied byte for byte:
+`tests/serde_multiformats_readable.rs:29`, copied byte for byte:
 
 ```text
-const EXPECTED_ENTRY_JSON: &str = r##"{"version":7,"vlad":{"multisig":{"codec":"identity","message":"f00","attributes":[]}},"prev":{"version":1,"encoding":"identity","hash":{"codec":"identity","hash":"f00"}},"lipmaa":{"version":1,"encoding":"identity","hash":{"codec":"identity","hash":"f00"}},"seqno":0,"ops":[{"Update":{"path":"/one","value":{"Str":"one"}}}],"locks":[{"path":"/","container":{"purpose":"event-authorization","family":"signature","public_values":[{"bytes":"zL"},{"reference":"/proofs/entry"},{"bytes":"zCSjSaz4"},{"reference":"/entry"},{"bytes":"z3BKX6hjk68ubGCCo6"},{"reference":"/keys/recovery"},{"reference":"/keys/primary"},{"reference":"signer"}],"verifier":"zBWG8w7iLK824QZdWfDLE6xT1AJq","prover":"z8fNdhVVgxKqRiK83"}}],"proofs":{"entry":"zDza"}}"##;
+const EXPECTED_ENTRY_JSON: &str = r##"{"version":8,"vlad":{"multisig":{"codec":"identity","message":"f00","attributes":[]}},"prev":{"version":1,"encoding":"identity","hash":{"codec":"identity","hash":"f00"}},"lipmaa":{"version":1,"encoding":"identity","hash":{"codec":"identity","hash":"f00"}},"seqno":0,"ops":[{"Update":{"path":"/one","value":{"Str":"one"}}}],"locks":[{"path":"/","container":{"purpose":"event-authorization","family":"signature","public_values":[{"bytes":"zL"},{"reference":"/proofs/entry"},{"bytes":"zCSjSaz4"},{"reference":"/entry"},{"bytes":"z3BKX6hjk68ubGCCo6"},{"reference":"/keys/recovery"},{"reference":"/keys/primary"},{"reference":"signer"}],"verifier":"zBWG8w7iLK824QZdWfDLE6xT1AJq","prover":"z8fNdhVVgxKqRiK83"}}],"proofs":{"entry":"z2HVrfCHw7nz4PiwxxM1E45sgib9UY58NW6E"}}"##;
 ```
 
-The vector shows the readable entry end to end: the wire version `7`,
+The vector shows the readable entry end to end: the wire version `8`,
 the VLAD, the two null links, the sequence number, the ops, the
 binding list, and the proofs map.
 
@@ -539,7 +546,16 @@ The keys rule governs every update op:
   entry under `/keys/`. The codec table names every private key codec
   with a priv form in its name, and no public codec carries one, so the
   codec name decides the private form.
-- A delete op carries no value, and the keys rule binds no delete.
+- A published `Multikey` under `/keys/` whose codec names no signing
+  key rejects the entry. The check runs ahead of the possession proof
+  of the publication, so the standing key path never carries a
+  non-signing key.
+- A delete op whose path sits under `/keys/` rejects the entry: the
+  key store carries publications alone, and the rule binds no delete
+  of the key store.
+- A `/keys/` lock whose transcript carries the MPC-in-the-head check
+  instructions fails the decode outside the `mpcith` feature: a log
+  never decodes a check key its build cannot serve.
 
 ### [The Possession Rule](#the-possession-rule)
 
@@ -782,7 +798,7 @@ validation kind. The three implementations share one interpreter:
 
 | Validation kind | Lock that runs | Context names that it binds |
 |-----------------|----------------|-----------------------------|
-| Genesis validation | the genesis lock of the VLAD | `/ctx/vlad/multisig`, `/ctx/container` |
+| Genesis validation | the genesis lock of the VLAD | none |
 | Entry-authorization validation | the binding at `/` | none |
 | Binding validation | one binding of the governing list | `/ctx/entry/body`, `/ctx/proposed/<path>` |
 
@@ -812,10 +828,6 @@ Each `Context` resolves these reference names:
 
 The Context names resolve only in the validation kind that binds them:
 
-- **`/ctx/vlad/multisig`** is the canonical byte form of the inner
-  Multisig of the log's VLAD.
-- **`/ctx/container`** is the canonical container bytes of the genesis
-  lock, which the combined signature of the VLAD checks.
 - **`/ctx/entry/body`** is the proposed entry without its proofs map,
   per [Entry](#entry).
 - **`/ctx/proposed/<path>`** resolves `<path>` against the proposed
@@ -887,7 +899,11 @@ carries 64 octets, both the digest behind the MPC-in-the-head proofs
 and the digests of the `hash_data` step, and under `pqc` and `fips`
 together the MPC-in-the-head digest codec is SHA2-512. A proof made in
 one build profile does not verify in the other: a `pqc` build and a
-non-`pqc` build do not verify the proofs of each other.
+non-`pqc` build do not verify the proofs of each other. The released
+build carries the profile by default: the default feature set of the
+`provenance-log` crate names the `pqc` profile, and the classic build
+that drops the profile with `--no-default-features` keeps the classic
+rows.
 
 A stateful key, such as a Lamport-Merkle key, advances when it signs. The
 provider persists the advanced key before it releases the signature. The
@@ -946,64 +962,54 @@ The listings use these conventions:
 
 The genesis lock is the lock the VLAD commits, and it authorizes the
 genesis entry. Its purpose is `EventAuthorization`, and its family is
-`Signature`. It holds two checks: the combined check of the VLAD, and
-the detached check of the genesis entry proof. Its one dynamic public
-value is the ephemeral public key bytes, so a builder function makes
-the lock of each genesis ceremony.
+`Signature`. It holds one check: the detached check of the genesis
+entry proof. Its one dynamic public value is the ephemeral public key
+bytes, so a builder function makes the lock of each genesis ceremony.
+The container is verifier-only: it carries no prover transcript, and
+the combined signature of the VLAD over the canonical container bytes
+is the native check of the log verification.
 
 ```text
 public values:
   0  bytes      [0x13]
-  1  reference  /ctx/vlad/multisig
-  2  reference  /ctx/container
-  3  bytes      <ephemeral public key>
-  4  reference  /proofs/entry
-  5  bytes      "entry"
-  6  reference  /entry
-  7  bytes      "sign-message"
-  8  reference  signer
+  1  bytes      <ephemeral public key>
+  2  reference  /proofs/entry
+  3  bytes      "entry"
+  4  reference  /entry
+  5  bytes      "sign-message"
 
 verifier transcript:
-  push(1)                            # [multisig]
-  push(2)                            # [multisig, container bytes]
-  push(3)                            # [multisig, container bytes, ephemeral]
-  check_combined_signature_verify    # []
-  push(4)                            # [sig]
-  push(5)                            # [sig, "entry"]
-  push(6)                            # [sig, "entry", entry bytes]
+  push(2)                            # [sig]
+  push(3)                            # [sig, "entry"]
+  push(4)                            # [sig, "entry", entry bytes]
   absorb                             # [sig]
-  push(7)                            # [sig, "sign-message"]
+  push(5)                            # [sig, "sign-message"]
   squeeze                            # [sig, ch]
-  push(3)                            # [sig, ch, ephemeral]
+  push(1)                            # [sig, ch, ephemeral]
   check_detached_signature           # [Success(0) or Failed]
 ```
 
-1. `check_combined_signature_verify` is a verify form: it checks the
-   inner Multisig of the VLAD over the canonical container bytes of
-   the genesis lock, by the ephemeral public key. A pass pushes
-   nothing and the run continues. A fail is an evaluation error.
-2. `check_detached_signature` is a plain check: it checks the genesis
-   entry proof `/proofs/entry` over the challenge, by the same
-   ephemeral public key. It is the first check of the run, so a pass
-   pushes `Success(0)` and stops the run. A fail pushes `Failed`, and
-   the run ends without a pass.
-3. The two checks cover the two leaves of the ephemeral two-leaf key:
-   the genesis ceremony signs the combined message with leaf 0, and
-   the genesis entry proof with leaf 1. A genesis entry passes with
-   `Success(0)` from the detached check.
-
-The prover transcript of the same container repeats the absorb and the
-squeeze, and signs with the handle that `signer` names:
-
-```text
-  push(5)                            # ["entry"]
-  push(6)                            # ["entry", entry bytes]
-  absorb                             # []
-  push(7)                            # ["sign-message"]
-  squeeze                            # [ch]
-  push(8)                            # [ch, ephemeral handle]
-  sign                               # [sig]
-```
+1. `check_detached_signature` is a plain check: it checks the genesis
+   entry proof `/proofs/entry` over the challenge, by the ephemeral
+   public key. It is the first check of the run, so a pass pushes
+   `Success(0)` and stops the run. A fail pushes `Failed`, and the run
+   ends without a pass.
+2. The combined commit of the VLAD is no instruction of the run: the
+   log verification reads the container bytes out of the VLAD's
+   message, holds the container to the canonical form of this listing
+   byte for byte, and checks the combined signature against the
+   ephemeral key of public value 1, before the run resolves. A
+   container that carries a prover transcript rejects at the same
+   step, and a combined signature that fails rejects the entry.
+3. The container has no prover transcript. The genesis ceremony keeps
+   its prover twin local: a crate-private builder whose value table
+   appends the `signer` name after the shared values, and whose
+   transcript closes with the signature of ephemeral leaf 1. The
+   published lock carries the verifier transcript alone.
+4. The two-leaf split of the ephemeral key holds: the genesis ceremony
+   signs the combined message with leaf 0, and the genesis entry proof
+   with leaf 1. A genesis entry passes with `Success(0)` from the
+   detached check.
 
 #### [The Standing Entry-Authorization Lock](#the-standing-entry-authorization-lock)
 
@@ -1169,9 +1175,11 @@ list and at the acceptance gate:
 3. Every binding of every collection MUST be a grant. The binding at
    `/` sits in every collection, so rule 2 alone does not bind the
    other bindings of a collection.
-4. On the genesis entry, the binding at `/` MUST bind the genesis lock
-   of the VLAD: the lock address that the binding carries MUST be the
-   address of the container bytes the VLAD commits to.
+4. On the genesis entry, the root lock MUST be the standing
+   entry-authorization lock of the log, whose content address the
+   binding carries: a foreign root lock would approve its own
+   installation. The authorization check of the genesis proof rides
+   the genesis lock the VLAD commits.
 5. The removal of the binding at `/` rejects the entry, and a
    replacement follows rule 2.
 6. A prover never runs during verification.
@@ -1185,24 +1193,30 @@ accepted entry, from the foot to the head. It builds the proposed state
 from a copy of the committed state and the ops of the proposed entry.
 Then it verifies the proposed entry in this order:
 
-1. **Decode the entry.** The entry carries the wire version `7`, the
+1. **Decode the entry.** The entry carries the wire version `8`, the
    CID links, the VLAD, the op frames, the binding list in ascending
    path order, the proof data at or under the proof cap of 256, and no
-   wire version earlier than `7`. A decode rejection rejects the
+   wire version earlier than `8`. A decode rejection rejects the
    entry.
 2. **Run the acceptance gate.** The gate applies the entry ops to a
    copy of the committed state, applies [The Keys Rule](#the-keys-rule)
    and [The Possession Rule](#the-possession-rule), resolves the runs
    of the decision rule, and holds the binding list to [Lock
-   Rules](#lock-rules). It applies the exact-proofs rule: the proofs
+   Rules](#lock-rules). The key, binding-list, and collection-grant
+   rules of the gate evaluate on the append path and at every
+   verification pass: the validate pass, the append replay, and the
+   fork candidates run their gate rules ahead of the container runs.
+   It applies the exact-proofs rule: the proofs
    map of the entry holds exactly the proof names the runs require. An
    extra proof and a missing proof both reject the entry.
 3. **Run the entry-authorization run.** The binding at `/` of the
    governing list runs over the entire entry, with the proof `entry`.
    The run MUST return `Verified(Some(pass))`. For a genesis entry,
-   genesis validation runs the genesis lock of the VLAD instead, and
-   it runs the genesis context, whose names [Reference
-   Names](#reference-names) lists.
+   the log checks the VLAD first: it decodes the genesis lock out of
+   the VLAD's message, and it verifies the combined signature of the
+   VLAD with the ephemeral key that the canonical container carries.
+   Then genesis validation runs that lock over the genesis entry, with
+   the proof `entry`.
 4. **Run the op and binding runs.** The entry-authorization run goes
    first. Every other binding of every collection runs over its op
    target or its binding change, in the schedule order: the op targets
@@ -1293,16 +1307,25 @@ aborted ceremony publishes nothing.
    depth 1, each with exactly two one-time leaves. The recovery key
    splits to its t-of-n threshold share set: one Shamir share of the
    key's preimage material per holder, each share carrying its own
-   leaf state behind the private-key share codec of the suite.
+   leaf state behind the private-key share codec of the suite. The
+   shares of a later recovery entry combine into one Lamport²
+   signature: the signature shares the holders sign over one
+   challenge combine, through the combine step of the multi-sig
+   crate, into the full merkle-Lamport signature the recovery check
+   verifies.
 2. Make the ephemeral depth-1 Lamport-Merkle key pair of the same
    suite. It has two leaves, leaf 0 and leaf 1, and it signs exactly
-   two signatures.
+   two signatures. The ceremony preflights the key before the commit
+   spends a leaf: the key MUST carry the depth-1 tree of the suite
+   with no leaf spent, and a deeper tree, and a tree whose next leaf
+   index is past zero, reject the ceremony.
 3. Make the genesis lock of [The Genesis Lock](#the-genesis-lock) with the
-   ephemeral public key as its bytes value.
-4. Sign the canonical bytes of the genesis lock container with leaf 0, as
-   a combined signature. The inner Multisig of the VLAD carries that
-   signature over the container bytes, and `vlad.message()` is the genesis
-   lock.
+   ephemeral public key as its one dynamic bytes value.
+4. Sign the canonical container bytes of the genesis lock with leaf 0,
+   as the combined signature of the VLAD. The message of the VLAD is
+   the verifier-only container bytes, and `vlad.message()` is the
+   genesis lock. The VLAD carries no prover transcript: the prover
+   twin of the ceremony stays local.
 5. Stage the genesis entry body:
    - the VLAD
    - the sequence number `0` and the null previous and lipmaa links
@@ -1310,9 +1333,9 @@ aborted ceremony publishes nothing.
      `Multikey` bytes, and op `1`, the `Update` of `/keys/recovery` that
      publishes the recovery `Multikey` bytes
    - the binding list whose two bindings are the binding at `/` to the
-     genesis lock, and the binding at `/keys/` to the standing
-     key-publication lock of the build. The ceremony binds no other
-     lock.
+     standing entry-authorization lock of the build, and the binding
+     at `/keys/` to the standing key-publication lock of the build. The
+     ceremony binds no other lock.
    - an empty proofs map
 6. Run the possession prover of each published key: leaf 0 of the key
    signs the possession proof, as the key-publication lock of step 5
@@ -1322,7 +1345,9 @@ aborted ceremony publishes nothing.
    `op/0/lock/1` and `op/1/lock/1`. The proofs leave the leaf-1 states
    of the two standing keys, and the ceremony publishes those states
    as the first successors of the keys.
-7. Run the genesis prover transcript. Its `sign` uses leaf 1 of the
+7. Run the prover transcript of the local prover lock, the twin of
+   [The Genesis Lock](#the-genesis-lock) whose value table appends the
+   `signer` name after the shared values. Its `sign` uses leaf 1 of the
    ephemeral key and stores the proof at `/proofs/entry`. The proofs
    map of the entry holds exactly three proofs: `entry`,
    `op/0/lock/1`, and `op/1/lock/1`.
@@ -1353,8 +1378,10 @@ A one-time key, such as a Lamport-Merkle key or a Lamport threshold share,
 consumes one leaf for each signature. The provider enforces these rules:
 
 1. **Distinct leaves in one run.** Two checks in one run cannot use the
-   same leaf. In the genesis lock, the detached signature MUST NOT use the
-   leaf of the VLAD.
+   same leaf. The genesis lock holds one check, the detached proof of
+   the genesis entry, and it MUST NOT consume the leaf the combined
+   commit of the VLAD spent: leaf 0 is the commit, and leaf 1 is the
+   entry proof.
 2. **No reuse.** The provider records each consumed leaf index for each
    key. A signature with a recorded leaf index rejects the entry. The site
    persists this record.
@@ -1489,6 +1516,22 @@ multikey decode alone, never a downgrade of a tier it does not carry.
 A published value that decodes as no multikey rejects the entry in
 either case.
 
+A primary-authorized entry owes its own rotation. The entry whose
+passed entry-authorization check speaks for the committed
+`/keys/primary` publishes a fresh primary key when the committed key is
+the ceremony-suite key of the build: the publication is the last
+`Update` at the path, its value decodes as the multikey of the same
+suite codec, and its possession proof rides the entry's
+key-publication runs. An entry that signs no such publication, or
+publishes the committed value back, rejects with the rotation error the
+implementation reports, `PrimaryWithoutRotation`. A standing primary
+key outside the ceremony suite carries no leaf budget, so its entry
+owes no publication, and a publication such an entry does carry needs
+the multikey decode alone, fresh against the committed value. A
+published value that decodes as no multikey rejects the entry in
+either branch. The genesis entry owes nothing: its authorization
+predates the committed key.
+
 This recovery is a digital "social recovery". Your friends make the
 threshold signature together, and you get back control over your log.
 Many real-world cases can use it:
@@ -1512,14 +1555,17 @@ needs no central server or service such as Github or Gitlab.
 A provenance log can fork into any number of child logs. The fork model has
 these rules:
 
-1. A child log has its own VLAD and its own genesis lock. It follows [The
+1. A child log has its own VLAD, its own genesis ceremony, and its own
+   standing keys: the child log runs its own genesis ceremony. It
+   follows [The
    Canonical Genesis Construction](#the-canonical-genesis-construction).
    Its first entry has the sequence number `0`.
 2. The parent log records the child in the store, for example under
    `/forks/child1/`. The value `/forks/child1/vlad` holds the child VLAD
    bytes, as one data value.
-3. The child log records the parent VLAD in the value `/parent`, as one
-   data value. A VLAD carries no `Multikey`, so [The Keys
+3. After its genesis, the child log records the parent VLAD in the value
+   `/parent`, as one data value, in an ordinary entry that its binding at
+   `/` authorizes. A VLAD carries no `Multikey`, so [The Keys
    Rule](#the-keys-rule) binds neither record.
 4. No previous link crosses logs. The child genesis carries the null
    previous link.
@@ -1549,7 +1595,14 @@ forking a provenance log takes two steps:
    closer to `/forks/child1/` exists, the collection of the op target
    holds the binding at `/` alone.
 
-2. Publish the child log. The child genesis records the parent VLAD:
+2. Publish the child log with its own genesis ceremony. The VLAD of the
+   child log commits the child's verifier-only genesis
+   lock, and the genesis validation checks that commit and the child
+   entry proof. The binding list of the child genesis carries the
+   binding at `/` to the standing entry-authorization lock, and the
+   child genesis publishes its own `/keys/primary` and
+   `/keys/recovery`, each with the possession proof of its op. Then
+   append an entry to the child log that records the parent VLAD:
 
    ```json
    "ops": [
@@ -1557,11 +1610,10 @@ forking a provenance log takes two steps:
    ]
    ```
 
-   The genesis lock of the child VLAD authorizes the child genesis. The
-   binding list of the child genesis carries the binding at `/` to the
-   genesis lock alone, and the child genesis publishes its own
-   `/keys/primary` and `/keys/recovery`, each with the possession proof
-   of its op.
+   The binding at `/` authorizes the entry. The op publishes no
+   `Multikey`, so [The Keys Rule](#the-keys-rule) binds no possession
+   proof, and unless a binding closer to `/parent` exists, the
+   collection of the op target holds the binding at `/` alone.
 
 A reader can confirm the fork in both directions. The parent log names the
 child VLAD under `/forks/child1/vlad`, and the child log names the parent

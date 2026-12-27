@@ -272,6 +272,13 @@ possession instructions, and the tag 28 is the group-threshold verify
 form. Every instruction from the tag 20 is a verify form, except
 `check_threshold`, the plain threshold check of the tag 26.
 
+The two MPC-in-the-head tags stay on the table, and the engines that do
+not serve them reject both at decode. The `multi-mpcith` engine of the
+reference workspace is unsupported and takes no release with its
+findings open, and an engine whose instruction set excludes the pair
+rejects its instructions, so no transcript that carries the pair
+reaches a run of such an engine.
+
 ### [Instruction Semantics](#instruction-semantics)
 
 **Stack instructions**
@@ -334,7 +341,10 @@ The checks are:
   compares the result with `digest`.
 - `check_mpcith` checks an MPC-in-the-head `proof` of the circuit relation
   that `circuit-steps` describes, for `public-key`, with `seed` as its
-  Fiat-Shamir seed.
+  Fiat-Shamir seed. Only an engine whose instruction set serves the pair
+  runs it: an engine that excludes the MPC-in-the-head pair rejects the
+  instruction at the decode, and the reference `multi-mpcith` engine
+  that serves the pair is unsupported.
 - `check_eq_verify` requires `a` and `b` to be equal byte strings.
 - `check_ne_verify` requires `a` and `b` to differ.
 - `check_range_verify` requires the three operands to be canonical
@@ -393,7 +403,11 @@ therefore known at decode time.
 | octets in one stack value | 1 MiB |
 | threshold signers | 32 |
 
-The [Multi-Proof Specification][MULTIPROOF] sets the caps of the public
+The instruction cap binds in one place, the validation of the
+transcript: the assembly, the builder, and every wire decode run the
+validation, so a transcript above the cap rejects with
+`TooManyInstructions` wherever it forms. The [Multi-Proof
+Specification][MULTIPROOF] sets the caps of the public
 values and the references, the decoded-size cap of a container, and the
 proof-value cap of the engine that the container decoder passes.
 
@@ -411,6 +425,10 @@ proof-value cap of the engine that the container decoder passes.
 5. Unknown tags reject at decode. A `Context` that meets an instruction
    it does not know stops the run with an error.
 6. Every run halts after at most 256 instructions.
+7. A run that reaches the end of its transcript without a passed plain
+   check carries no pass. The no-pass outcome is not a pass, it carries
+   no authorization, and a caller that reads it as a success fails
+   open.
 
 ## [Annex](#annex)
 
@@ -432,8 +450,10 @@ an ordered disjunction: the first check that passes ends the run. A verify
 form is a conjunction term: its failure ends the run with an error.
 
 Termination does not mean low cost. The worst-case cost of a run is the sum
-of the maximum cost of each instruction. `check_mpcith`, and `hash` over
-large values, are the expensive terms.
+of the maximum cost of each instruction. `hash` over
+large values, and any check whose proof machinery the engine carries, are
+the expensive terms. A `Context` implementation budgets for the
+worst-case cost of a transcript that it accepts.
 
 ### [The KEM Flow](#the-kem-flow)
 

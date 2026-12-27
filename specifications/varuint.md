@@ -57,8 +57,8 @@ NOT THE OTHER MEMBER HAS BEEN ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 This specification describes the encoding of unsigned integers as variable-
 length byte sequences (varuint) used throughout the multiformats ecosystem.
-Varuint encoding provides space-efficient serialization for small numbers while
-supporting arbitrarily large values.
+Varuint encoding provides space-efficient serialization for small numbers, and
+the size rules below bound every varuint to a maximum octet count.
 
 ### [Current Status](#current-status)
 
@@ -149,6 +149,24 @@ vulnerabilities related to alternative encodings of the same value.
 **Maximum Size**: Implementations MUST restrict varuints to a maximum of 9
 bytes (63 bits) to prevent denial-of-service attacks involving arbitrarily
 large encoded integers.
+
+**Wide decodes**: An implementation that decodes a varuint into a wider
+word MUST keep the minimal-encoding requirement and the terminal-octet
+rule. A terminal octet whose payload carries value bits the decoded type
+cannot represent MUST reject instead of truncating: the surplus bits
+alias one value onto two encodings, and the aliasing re-opens the
+non-canonical encodings the minimal-encoding requirement closes. A
+128-bit decode accepts at most 19 octets, and its terminal octet
+carries at most two payload bits. The 9-octet maximum stays the
+acceptance bound for the wire forms of every decode of 64 bits and
+narrower.
+
+Implementations enforce these rules before any decoded value
+materializes. The [multiformats unsigned-varint specification][4]
+carries the minimal-encoding check, and the family's decode surface
+(the `multi-trait` crate) carries the octet caps: a form over the
+octet count of its decode rejects named by the cap, and a
+non-minimal form rejects, ahead of the integer the form would carry.
 
 ## [Examples](#examples)
 

@@ -245,6 +245,23 @@ and a combined `Multisig` presented outside the identity-commit scope
 MUST be rejected. The log verifies the signature with the ephemeral key
 the container carries. The comparison is byte for byte and fails closed.
 
+The attribute table of the identity commit carries exactly the `SigData`
+attribute and the `Depth` attribute. The payload wrappers, the threshold
+attributes, and the fields of other schemes ride a detached authorization
+signature, not an identity commit, and a VLAD that carries one of them
+rejects, with the attribute the structural check names. A signature that
+carries neither attribute stays outside the attribute check: the
+signature check rejects it when the data it would verify cannot come.
+
+Only leaf 0 of the two-leaf signing key signs a VLAD. The validation
+reads the consumed leaf of the `SigData` attribute — byte 1 of the
+merkle-Lamport signature wire, inside the signed structure — and a VLAD
+whose signature rode another leaf rejects before any allowlist gate. The
+re-wrapped leaf-1 signature of the genesis ceremony is the example: it
+decodes as a VLAD in no path, and the genesis ceremony's detached
+leaf-1 signature stays where the ceremony put it, the genesis entry
+proof.
+
 ### [Container-Form Validation](#container-form-validation)
 
 The `message` field of the inner `Multisig` MUST be a verifier multiproof
@@ -272,10 +289,14 @@ fails:
 - the second varuint is not the container version `66`, for example the
   earlier version `65` or the undefined version `67`.
 
-The header-only container, the five octets `0x81 0x80 0xc1 0x06 0x42`, is a
-valid message form. The container version makes the earlier message forms
+The container version makes the earlier message forms
 reject at decode. A container of the earlier version `65` carries the
-same sigil, so the version check rejects it.
+same sigil, so the version check rejects it. The message also carries a
+body: a message over the `MAX_MESSAGE_LEN` cap of the multiproof
+evidence decode rejects before any byte of its body decodes, and the
+body behind the two header varuints rejects when it is empty. The
+header-only container, the five octets `0x81 0x80 0xc1 0x06 0x42`,
+rejects.
 
 The purpose, the family, the public values, and the transcript are the
 business of the container producer. In a provenance log, the transcript is
@@ -284,10 +305,15 @@ interpret the container beyond the two header fields. The VLAD only
 carries the bytes. The transcript and the `Context` that runs it live in
 `provenance-log`, not in the VLAD crate.
 
-A null VLAD (whose inner `Multisig` is `Multisig::null()`) is exempt from
-both the combined-signature and container-form validation at the VLAD layer.
-The null VLAD is a sentinel value, and a provenance log MUST NOT accept
-it as a log identifier: the log layer rejects the null VLAD.
+A null VLAD (whose inner `Multisig` is `Multisig::null()`) is a sentinel
+value, and the sentinel rejects. Every strict decode — the multiformats
+exact-slice and stream forms, the binary serde form, and the readable
+serde form — and the validation reject the null wire with the `Null`
+error. `Vlad::try_decode_allow_null` is the explicit path that keeps the
+sentinel for the producers who mint it, and the allow-null decode never
+skips the checks of a value with content. A provenance log MUST NOT
+accept it as a log identifier: the log layer rejects the null VLAD as
+the sentinel it is.
 
 ### [Encoding and Decoding](#encoding-and-decoding)
 
@@ -320,9 +346,9 @@ implementation. It runs these gates in order:
 
 1. A null VLAD rejects with the `Null` error before any other check.
    The sentinel carries no signature, so nothing about it could
-   verify. The decode and `Vlad::validate` keep accepting the
-   sentinel, so a provenance log that carries a null VLAD still
-   decodes, and the log layer rejects it as an identifier.
+   verify. Every strict decode and the validation reject the sentinel;
+   only the explicit `Vlad::try_decode_allow_null` path keeps it, for
+   the producers who mint it.
 2. The validation of [Container-Form
    Validation](#container-form-validation) runs before any signature
    check.

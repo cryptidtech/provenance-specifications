@@ -137,11 +137,12 @@ programs. This version (0.1.0) replaces that model. The changes are:
   decoders reject a proofs map above the cap, and the verifier rejects
   a schedule above the cap before the first run.
 - **The `pqc` profile.** With the `pqc` feature of the build, the
-  MPC-in-the-head proofs and the digests the provider hashes carry 64
+  digests the provider hashes carry 64
   octets, a `pqc` build and a non-`pqc` build do not verify the proofs
   of each other. The released build carries the profile by default:
   the default feature set of the `provenance-log` crate names the
-  `pqc` profile.
+  `pqc` profile. The feature set is consensus-critical: a verifier of
+  one log keeps one feature set for the life of the log line.
 - **The keys rule.** An update whose value decodes as a `Multikey` sits
   under `/keys/`, and an update under `/keys/` carries a public `Multikey`.
 - **The possession rule.** An op that writes a public `Multikey` under
@@ -393,7 +394,16 @@ the VLAD, the two null links, the sequence number, the ops, the
 binding list, and the proofs map.
 
 The foot of the log is the address of its first entry, and the head is
-the address of its most recent entry. Both carry the link form.
+the address of its most recent entry. Both carry the link form. The
+anchors are checks of every verification pass: the pass rejects a log
+whose foot is not the address of its entry at sequence number `0` with
+`FootLinkMismatch`, and a log whose head is not the address of its
+entry at the highest sequence number with `HeadLinkMismatch`. The
+append path holds the same chain rules: a link the map already carries
+rejects as a duplicate before any replay, the previous link must be
+the head, the entry must carry the next sequence number, a fork
+candidate above the lipmaa range rejects, and the log holds at most
+1,000,000 entries.
 
 Two virtual values of the entry are available to the transcripts:
 
@@ -434,13 +444,18 @@ like the file paths of Linux, with the forward slash `/` as the separator.
 
 1. A name-path MUST begin with the `/` character.
 2. A name-path MUST NOT hold two or more `/` characters together. The
-   decoder collapses a run of separators to one separator.
+   decoder rejects a name-path whose separator run names an empty
+   segment, and no rule collapses a run of separators to one separator.
 3. The parent of a name-path is the name-path without its last segment. The
    parent of `/keys/primary` is `/keys/`. The parent of `/keys/` is `/`.
 4. A name-path carries at most 1024 octets of UTF-8 and at most 32
-   separator characters.
+   separator characters. A name-path over either bound rejects.
 5. A leaf name-path carries no trailing separator, and a branch
    name-path ends with the separator.
+6. A name-path segment carries no control character, and the two dot
+   segments `.` and `..` reject: the store is a tree of names, and the
+   segments that walk a directory tree in a file system name nothing in
+   it.
 
 The branch or leaf form of the name-path, not the stored state, tells a
 branch from a leaf.
@@ -550,12 +565,19 @@ The keys rule governs every update op:
   key rejects the entry. The check runs ahead of the possession proof
   of the publication, so the standing key path never carries a
   non-signing key.
+- A published `Multikey` decodes under the canonical re-encoding rule
+  alone: the decode of a publication rejects a byte framing whose
+  decoded key re-encodes to different bytes, so an extension of a
+  canonical key rejects the entry. The one-time ledger keys the
+  publication on the canonical bytes, so the byte form never splits
+  the ledger.
 - A delete op whose path sits under `/keys/` rejects the entry: the
   key store carries publications alone, and the rule binds no delete
   of the key store.
-- A `/keys/` lock whose transcript carries the MPC-in-the-head check
-  instructions fails the decode outside the `mpcith` feature: a log
-  never decodes a check key its build cannot serve.
+- A lock whose transcript carries the MPC-in-the-head check
+  instructions rejects at the decode in every build. The
+  MPC-in-the-head proof family is removed from this specification, and
+  a log never decodes a check its build cannot serve.
 
 ### [The Possession Rule](#the-possession-rule)
 
@@ -697,7 +719,13 @@ A provenance log uses these proof families:
 | Family | Id | Meaning |
 |--------|---:|---------|
 | `Signature` | 0 | The proof is a [Multi-Sig][6] signature. |
-| `Mpcith` | 1 | The proof is an MPC-in-the-head proof, for a key that cannot sign, such as an ML-KEM key. |
+
+The `Mpcith` family of the earlier drafts is removed. The
+MPC-in-the-head proof engine sits outside the log's acceptance set: a
+container whose family id is `1` rejects at the entry decode, and the
+`check_mpcith` and `check_mpcith_verify` instructions of the
+transcript table reject in the engine set of every build, whatever
+feature the build carries.
 
 The provenance-log container type is:
 
@@ -886,6 +914,13 @@ A run returns one of two outcomes:
 - A prover run returns `Proof(bytes)`. `bytes` is the single final value
   on the stack.
 
+A verify form carries no pass of the run, either way. A chain of
+verify forms therefore carries no pass, and the passed equality of a
+verify form that follows a failed plain check names the failed
+position of the run: the pass the replay reads is the pass a plain
+check records, so a verify form after a plain check cannot authorize
+an entry.
+
 The transcript state of the run comes from public value 0 of the lock:
 the canonical varuint of the sigil of one hash function, over the domain
 `b"provenance-log/multiproof-v1"`. The `fips` mode of the build accepts
@@ -895,9 +930,7 @@ verifies only in the mode that made it.
 
 Under the `pqc` build profile the provider carries the post-quantum
 codec policy of the multi-* family: every digest the provider hashes
-carries 64 octets, both the digest behind the MPC-in-the-head proofs
-and the digests of the `hash_data` step, and under `pqc` and `fips`
-together the MPC-in-the-head digest codec is SHA2-512. A proof made in
+carries 64 octets. A proof made in
 one build profile does not verify in the other: a `pqc` build and a
 non-`pqc` build do not verify the proofs of each other. The released
 build carries the profile by default: the default feature set of the
@@ -905,9 +938,27 @@ build carries the profile by default: the default feature set of the
 that drops the profile with `--no-default-features` keeps the classic
 rows.
 
+The feature set is consensus-critical. The `pqc`, `fips`, and `compat`
+features of the build decide which proofs, digests, and wire forms a
+log verifies, so a log verifies under one feature set: the site that
+adopts a log line pins the feature set of the build its proofs rode,
+and a verifier of that line keeps one feature set for the life of the
+line. A replay that runs under another feature set rejects at the
+first profile-dependent check instead of verifying over mixed rules.
+
 A stateful key, such as a Lamport-Merkle key, advances when it signs. The
 provider persists the advanced key before it releases the signature. The
-advance stays persisted when a later instruction of the run fails.
+advance stays persisted when a later instruction of the run fails. The
+leaf index a stateful signature consumes is read from the signature
+bytes, and any attribute of the signature that names the leaf index
+MUST equal it: a signature whose attribute disagrees with its bytes
+rejects, and no leaf records ahead of the check.
+
+The signature checks bind to the entry they serve. A combined or
+detached signature check over a message that the run's own squeeze did
+not derive rejects the run, and the rejection clears before any leaf
+records: a signature that names a foreign message never spends the
+leaf state the entry's proof would consume.
 
 ### [Build Order of an Entry](#build-order-of-an-entry)
 
@@ -1135,10 +1186,9 @@ has passed the possession check.
 
 The canonical pairs are constants of the build, so the binding that
 points at a published key carries the lock whose checks match the key
-suite. The listings above show the `Signature` family; the build
-carries the MPC-in-the-head suite of the multi-mpcith crate, whose
-digest the `pqc` profile of the build sizes, per [Evaluation
-Rules](#evaluation-rules).
+suite. The listings above show the `Signature` family, the only proof
+family this specification carries: a lock or a run whose instructions
+or proofs name a family outside the set rejects.
 
 The prover transcript of the same container repeats the three
 absorptions and the squeeze, and proves possession with the handle of
@@ -1174,7 +1224,10 @@ list and at the acceptance gate:
    and the possession check.
 3. Every binding of every collection MUST be a grant. The binding at
    `/` sits in every collection, so rule 2 alone does not bind the
-   other bindings of a collection.
+   other bindings of a collection. The binding-list check holds every
+   binding of the entry's list to the grant rule, and a binding whose
+   lock carries no pass-bearing check rejects with the name of its
+   path.
 4. On the genesis entry, the root lock MUST be the standing
    entry-authorization lock of the log, whose content address the
    binding carries: a foreign root lock would approve its own
@@ -1196,7 +1249,12 @@ Then it verifies the proposed entry in this order:
 1. **Decode the entry.** The entry carries the wire version `8`, the
    CID links, the VLAD, the op frames, the binding list in ascending
    path order, the proof data at or under the proof cap of 256, and no
-   wire version earlier than `8`. A decode rejection rejects the
+   wire version earlier than `8`. The decode takes the canonical form
+   alone: entries, logs, and keys reject trailing bytes, and the
+   canonical form is the only form, so `encode(decode(x)) == x` holds
+   for every decoded value; the log decode requires the ascending link
+   order, and the lock frame rejects bytes after the multiproof. A
+   decode rejection rejects the
    entry.
 2. **Run the acceptance gate.** The gate applies the entry ops to a
    copy of the committed state, applies [The Keys Rule](#the-keys-rule)
@@ -1245,13 +1303,27 @@ governing list, and takes its state as the next committed state.
 
 Two or more proposed entries compete when they carry the same sequence
 number, the same previous-entry link, and the same lipmaa link. At most
-one of them becomes the next entry of the log. The competition resolves to
-exactly one winner. `provenance-log` owns this rule.
+one of them becomes the next entry of the log. The competition resolves
+to exactly one winner only when no competitor shares a one-time leaf
+pair with another competitor or with the incumbent, and the ladder
+separates exactly one competitor. Every other outcome drops every
+competitor. `provenance-log` owns this rule.
 
 **The winning run.** For each competitor that passed every step of
 [Verification of an Entry](#verification-of-an-entry), the winning run is
 its entry-authorization run. Each competitor carries exactly one
 entry-authorization run, so each competitor has exactly one winning run.
+
+**The equivocation rule.** The resolution collects the consumed key and
+leaf one-time pairs of every valid competitor and, when the map carries
+one, of the incumbent at the position. A pair that two or more of them
+consumed alike makes the position contested, and the position is the
+resolution's whole verdict: no competitor of the competition becomes the
+next entry, on either call order the caller passes the candidates in.
+The order of the candidates changes nothing, and the report is the
+structured error `Contested { position, pairs }`, whose `position` is
+the contested sequence number and whose `pairs` are the shared key and
+leaf pairs.
 
 **The ladder.** Over the fully valid competitors, in order:
 
@@ -1263,20 +1335,65 @@ entry-authorization run, so each competitor has exactly one winning run.
    passed check used. The entry with the canonically lower public key
    wins. No rung compares the entry content or a content identifier.
 4. Competitors with the same public key resolve by the one-time leaf
-   position. The entry whose proof used the later leaf wins. A leaf reuse
-   rejects at validation, before the ladder runs.
+   position. The entry whose proof used the later leaf wins. A leaf
+   reuse across competitors never reaches a rung: the equivocation rule
+   above drops the competition and reports the contested position
+   first.
 
 The earlier rung that compared the distance of a key path to the root `/`
 is removed. Each entry-authorization run runs at the binding at `/`, so
-that rung cannot separate competitors.
+that rung cannot separate competitors. No rung compares a content
+identifier: the lowest content address, and any content address, never
+breaks a tie.
 
-The ladder terminates for every input. Each rung either separates the
+The ladder terminates for every input. Each rung separates the
 competitors or falls through to the next rung. A competitor cannot use the
 proof of another competitor. Each proof absorbs `/entry` or
-`/ctx/entry/body`, so it verifies only for one entry. Two competitors with the same body and
-the same proofs are the same entry. The ladder therefore always ends with
-exactly one winner. The winner enters the log through the normal append
-path, and every loser is a rejected proposal.
+`/ctx/entry/body`, so it verifies only for one entry. A full tie, where
+every rung of every competitor is equal and the entries stay distinct,
+drops every competitor: the ladder reports the tie as an equivocation
+and names no winner. Two competitors with the same body and the same
+proofs are the same entry, whose link the map rejects as a duplicate
+before the ladder runs. When the ladder separates exactly one
+competitor, that winner enters the log through the normal append path,
+and every loser is a rejected proposal.
+
+**The contested freeze.** A contested position freezes the log at
+its report. The incumbent and the later entries stay readable as
+read-only history, and they carry no trusted state:
+
+- `Log::verify` ends its pass at the report of the contested position.
+  The entries below the position replay, and the pass carries no
+  trusted state at or above the position, whatever the frozen history
+  publishes.
+- `Log::verify_until(n)` replays the pass below the contested position
+  `n` alone, and its state is the trusted state the position's
+  predecessor leaves.
+- Every append rejects while the freeze holds. One entry alone lands at
+  the contested sequence number: the recovery-signed resubmission, per
+  **The recovery resubmission** below.
+- The site record keeps the contested position and the pairs the
+  competition shared, and the leaves the frozen history consumed stay
+  consumed. The record rides the site alone: the wire does not carry
+  the markers, so a site that saw one candidate of the competition
+  learns nothing of the other candidates from a decode.
+
+**The recovery resubmission.** The freeze lets one entry through: the
+resubmission whose entry-authorization run returns the recovery-key
+pass through the standing recovery path, whose previous and lipmaa
+links name the entry before the position, and which owes the standing
+rotations of [Forced Recovery Using
+Priority](#forced-recovery-using-priority). The resubmission replaces
+the position and truncates the frozen history: the map drops the frozen
+incumbent and every later entry, the resubmission takes the position,
+and the head link advances to it. The truncation un-spends nothing: the
+record keeps the leaves the frozen history consumed, and the
+resubmission's runs may not re-use them. A primary-signed entry at the
+frozen position rejects before any run forms: its authorization check
+consumes a leaf the frozen history already spent. A resubmission whose
+authorization rides the recovery check and publishes no fresh standing
+keys rejects with the rotation error the implementation reports,
+`RecoveryWithoutRotation`.
 
 **Recovery-first priority.** The standing entry-authorization lock checks
 the recovery threshold key first. A threshold recovery proof therefore
@@ -1388,6 +1505,35 @@ consumes one leaf for each signature. The provider enforces these rules:
 3. **Persist before release.** The producer's provider persists the
    advanced key before it releases a signature. A crash after the release
    therefore cannot cause a leaf reuse.
+4. **Record after verify.** A leaf is recorded only after a
+   verification passed, under the key that matched. No probe, no
+   recovery-first check, and no fork candidate records a leaf before
+   its verification returns.
+5. **The log holds its own seed.** Every run's provider is seeded with
+   the site's record of consumed pairs, and a consumed pair the seed
+   already holds rejects the run with the structured
+   `StaleLeafSpent` error. The log puts no trust in a provider
+   factory's own bookkeeping: the in-log check of the run's seed
+   decides the rejection on its own, whatever the factory's guard
+   reports.
+6. **The site record.** The site keeps the log's record of consumed key
+   and leaf pairs and of the contested positions the freezes hold.
+   `Log::one_time_record` reads the record, and
+   `Log::restore_one_time_record` merges a persisted record into it.
+   The merge only adds: every leaf position and contested position the
+   persisted record carries joins the site's record, and the restore
+   removes nothing, so a missing or old persisted record cannot
+   un-spend a leaf the log shows.
+7. **The decode rebuild.** A log whose wire form crossed a decode
+   rebuilds its record out of its own entries, whose runs name their
+   own consumption alone. The rebuild fails closed, and it carries no
+   mark of its own: the contested positions a persisting site kept ride
+   the restored record, never the wire.
+8. **The fork seed.** The fork and replace candidates validate against
+   the site record minus the consumption of the incumbent at the
+   position: a leaf pair that only the incumbent consumed stays free
+   from the candidates' view, and every other consumed pair the seed
+   already holds rejects the candidate before any run forms.
 
 The leaf budget follows from these rules. Each published key pays for
 its own possession proof. A rotation entry publishes the successor key
@@ -1482,6 +1628,20 @@ The recovery proof gets `Success(0)`, and the attacker's proof gets
 Entries](#resolving-competing-entries). It can rotate the compromised key,
 mark it as revoked, and publish a new primary key. The chain of trust of
 the log does not break.
+
+The contested freeze of a fork is the boundary this recovery re-opens.
+The recovery tier is the only tier that reaches a frozen position: the
+resubmission the freeze lets through is the entry whose
+entry-authorization run returns the recovery-key pass through the
+standing recovery path, and whose previous and lipmaa links name the
+entry before the position. It replaces the position and truncates the
+frozen history, per [Resolving Competing
+Entries](#resolving-competing-entries), and it owes the rotations of
+this section. A primary-signed entry at the frozen position rejects,
+because the frozen history has already spent the leaf its
+authorization check consumes. The recovery resubmission is therefore the
+one append path a primary compromise cannot walk: the shares, not the
+primary key, re-open the log.
 
 The released implementation builds that threshold proof from two share
 forms. Each holder of the recovery key holds one Shamir share of the

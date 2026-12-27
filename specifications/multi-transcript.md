@@ -403,10 +403,10 @@ therefore known at decode time.
 | octets in one stack value | 1 MiB |
 | threshold signers | 32 |
 
-The instruction cap binds in one place, the validation of the
-transcript: the assembly, the builder, and every wire decode run the
-validation, so a transcript above the cap rejects with
-`TooManyInstructions` wherever it forms. The [Multi-Proof
+The instruction cap rejects with `TooManyInstructions` wherever a
+transcript forms: the assembly and the builder run the transcript
+validation, and each wire decoder checks the cap itself before it
+allocates the instruction list. The [Multi-Proof
 Specification][MULTIPROOF] sets the caps of the public
 values and the references, the decoded-size cap of a container, and the
 proof-value cap of the engine that the container decoder passes.

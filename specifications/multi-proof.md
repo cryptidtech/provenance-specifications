@@ -154,7 +154,8 @@ transcript of a container carries one role.
 
 **Family**
 : A container-user value that names the kind of proof, for example a
-signature or an MPC-in-the-head proof.
+signature proof. The family set is the container user's, and a family
+id the user's set does not carry rejects at decode.
 
 **Public value**
 : One entry of the ordered public-value list: bytes, or a reference.
@@ -251,6 +252,9 @@ and the stack-shape check. These rules govern the two transcripts:
   data reaches a verifier run only through references.
 - The prover transcript is optional. A container that carries no prover
   transcript cannot generate proof data.
+- A `Context` MUST NOT run a verifier transcript that it takes from the
+  proof data under test, and it MUST NOT run a prover transcript during
+  verification.
 
 ### [Purpose and Family](#purpose-and-family)
 
@@ -265,8 +269,10 @@ requires two properties from each type:
 
 A varuint id is the recommended encoding. For example, the [Provenance Logs
 Specification][PROVENANCE-LOGS] encodes its purposes `EventAuthorization`
-(`0`) and `KeyPublication` (`1`), and its families `Signature` (`0`) and
-`Mpcith` (`1`), as varuints.
+(`0`) and `KeyPublication` (`1`), and its family `Signature` (`0`), as
+varuints. The `Mpcith` family id `1` of the earlier drafts is removed from
+the log's set: the MPC-in-the-head engine is unsupported, and a purpose
+or family id outside the user's set rejects at decode.
 
 ### [Public Values](#public-values)
 
@@ -318,6 +324,18 @@ container instantiates; the [Multi-Transcript
 Specification][MULTI-TRANSCRIPT] states its role in the stack-shape
 check.
 
+Every list count binds before allocation. The reader bounds its list
+preallocation by the remaining input, so a claimed count never
+allocates beyond the bounded body, and the count caps of the value
+table and of each transcript reject above their cap before the form
+accepts the container. The readable form rejects an encoded string
+above its encoded-size cap before the base decode, and a readable
+table above the public-value cap before any entry decodes; the sealed
+reader bounds its list preallocation by the remaining sealed body. The
+`Builder` rejects a value table above the public-value cap before it
+copies the values, and a build above the decoded-size cap rejects
+before it seals.
+
 ### [The Context Model](#the-context-model)
 
 A `Context` evaluates one transcript of one Multiproof. The reference
@@ -346,7 +364,10 @@ pub trait Context<M, C> {
 The stack holds byte strings and check results. A `Context` MAY tag a
 byte string, for example to mark a `squeeze` output as a challenge. The
 `sign` and `prove_possession` instructions MUST accept only a challenge
-from the same run.
+from the same run: the tag marks the squeeze outputs of the run, and
+`sign` rejects a value without the tag, so a prover transcript cannot
+push chosen bytes and sign them, and cannot make the producer a
+signing oracle.
 
 ### [The Crypto Provider and Check Results](#the-crypto-provider-and-check-results)
 
@@ -365,8 +386,24 @@ pub trait CryptoProvider {
    inputs takes one input structure.
 2. The provider resolves key handles to the secret keys that it holds. No
    secret enters the stack, the container, a log line, or an error message.
-3. A check method returns a check result of type `Check`. Its `Verdict`
+3. Four provider calls carry one `context` parameter:
+   `check_detached_signature`, `sign`, `prove_possession`, and
+   `check_possession`. The parameter is an opaque byte string of 0 to
+   255 octets that the engine selects, and the calls pass it to the key
+   material they touch. A context above 255 octets rejects with a typed
+   error. The engine passes the same context to every slot check of a
+   threshold instruction, so the context rules reach each slot.
+4. A check method returns a check result of type `Check`. Its `Verdict`
    tells the `Context` whether the check passed.
+
+A possession generator serves only the codecs it documents. The mock
+generator of the reference implementation's `mock-possession` feature
+serves only its private-use `mock-kem-pop` codec: a key of a real key
+codec rejects the generator. The generator is for tests and for
+development networks alone — a build that turns the feature on without
+debug assertions is a compile error, a build with the `fips` profile of
+the family rejects the generator even when the feature is on, and a
+production log entry never uses a mock proof.
 
 The `Context` decides the effect of a check result on the run. It MUST give
 the verify forms these semantics:

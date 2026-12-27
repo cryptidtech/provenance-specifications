@@ -276,26 +276,51 @@ Secret keys are sensitive and should always be kept encrypted when at rest.
 The attributes in the Multi-Key specify whether the key is encrypted and which
 encryption method was used as well as the key derivation method and parameters.
 
+The reference implementation encrypts a key through its cipher views, and the
+encryption contract of the `chacha20` view binds the ciphertext to its
+container:
+
+- Every `encrypt` call draws a fresh 12-octet nonce from the system
+  entropy, writes the nonce into the encrypted key output, and reuses
+  no stored nonce. A key attribute whose nonce is missing or of the
+  wrong length rejects at decrypt.
+- The AEAD carries additional authenticated data: the domain tag of the
+  encryption, the wire codec of the encrypted key, the cipher codec and
+  key length, the nonce, and the KDF codec, salt, and rounds. Decrypt
+  reconstructs the same data from the decoded attributes, so a re-rolled,
+  truncated, or relocated ciphertext fails authentication, and a
+  ciphertext that carries no bound attributes — the form the earlier
+  releases wrote — fails authentication. There is no compatibility path
+  and no fallback: the legacy encryption feature of the reference
+  implementation is an inert alias of the current view, and
+  unauthenticated ciphertext is never returned as if it were valid.
+- The human-readable serializers refuse a key whose codec or attributes
+  carry secret material: serializing a secret key through the readable
+  forms rejects with a structured error. The explicit opt-in returns
+  the readable secret form, and the binary forms keep their shapes.
+
 This applies to both symmetric keys as well as the secret key part of a public
 key pair.
 
 ### [Stateful Signature Keys](#stateful-signature-keys)
 
-The XMSS keys and the Merkle-Lamport keys are stateful: every signature
-consumes one one-time leaf, and an implementation that reuses a leaf
-turns the second signature of that leaf into a forgery risk. This
-specification carries the state in two places: the `Depth` attribute of
-[Attributes](#attributes) carries the tree depth, and the key state on
-the wire carries the next leaf index. The decoder rejects a key whose
-attribute depth and wire depth disagree.
+The XMSS keys, the Merkle-Lamport keys, and the plain
+Lamport keys are stateful: every signature consumes one one-time leaf, and
+an implementation that reuses a leaf
+turns the second signature of that leaf into a forgery risk. A plain Lamport key carries exactly one leaf: the first signature
+spends it, and a persisted spent key rejects the next advance. This
+specification carries the tree's state in two places for the tree keys:
+the `Depth` attribute of [Attributes](#attributes) carries the tree
+depth, and the key state on the wire carries the next leaf index. The
+decoder rejects a key whose attribute depth and wire depth disagree.
 
 The signing rules of a stateful key:
 
 - A plain `sign` call rejects with `Error::UnsupportedAlgorithm`. The
-  reference implementation refuses the XMSS keys and the Merkle-Lamport
-  keys on that path: a signature of a leaf whose advanced state the
-  caller did not persist is a replay risk, so the path that returns a
-  signature and no state stays closed.
+  reference implementation refuses every stateful key — the plain
+  Lamport keys included — on that path: a signature of a leaf whose
+  advanced state the caller did not persist is a replay risk, so the
+  path that returns a signature and no state stays closed.
 - `sign_advance` is the only signing path of a stateful key. It signs
   with the next unused leaf, and it returns the signature together with
   the advanced key. The signature carries the `Depth` attribute of the
@@ -311,6 +336,10 @@ The signing rules of a stateful key:
   and it returns the signature share together with the share state of
   the advanced next leaf index. The caller persists that state the same
   way, and a spent share rejects with the same structured error.
+- A stateful secret MUST NOT be cloned before `sign_advance`: a clone
+  is an independent key whose leaf state forks, and reusing an
+  already-consumed leaf across the fork is the exact leaf reuse the
+  spent-state refusal exists to prevent.
 
 ### [The BLAKE3-512 Rows](#the-blake3-512-rows)
 

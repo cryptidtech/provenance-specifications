@@ -167,8 +167,8 @@ programs. This version (0.1.0) replaces that model. The changes are:
   and the log links are CIDs of IPFS [CID version 1][13]. Every link whose
   digest names an entry carries the `provenance-log-entry` target codec,
   and the null links carry the null CID. The wire is the multiformats form
-  alone, and the wire version is 8. Wire version 8 does not read wire
-  version 7: a version-7 log does not verify in a wire-8 implementation,
+  alone, and the wire version is 9. Wire version 9 does not read wire
+  version 8: a version-8 log does not verify in a wire-9 implementation,
   and it needs a new genesis, because no migration ships.
 - **One-time leaf rules.** The provider enforces distinct leaves in one run.
   It rejects a leaf reuse, and it persists each key advance before it
@@ -318,7 +318,7 @@ Provenance Logs support the following list of features:
   proofs map holds the proof data of those runs.
 * Serialization in multiformats terms alone: the wire opens with the
   `provenance-log-entry` codec, the links are CIDs, and the wire version
-  is 8.
+  is 9.
 
 ### [Entry](#entry)
 
@@ -340,12 +340,35 @@ address of an entry is the address that its complete canonical wire
 digests, and the site recomputes it.
 
 The wire opens with the `provenance-log-entry` codec and carries the
-wire version `8` alone. The version `7` and every earlier version reject
-at decode. The wire is the multiformats form alone, and a version-8
+wire version `9` alone. The version `8` and every earlier version reject
+at decode. The wire is the multiformats form alone, and a version-9
 read carries no read of an earlier wire: a log whose entries carry the
-wire version `7` decodes in no wire-8 implementation, and it needs a
+wire version `8` decodes in no wire-9 implementation, and it needs a
 new genesis. Recreate the log from a fresh genesis ceremony, because no
 migration ships.
+
+The VLAD slot is positional. The genesis entry carries the full VLAD in
+the slot: the VLAD whose message is the genesis lock container and
+whose commit digest digests the identity commit. Every entry above the
+genesis carries the CID of the VLAD instead: the `CIDv1` whose target
+codec is the VLAD codec and whose 64-octet multihash digests the
+canonical bytes of the genesis VLAD, under the log's digest rule — the
+rule digests entry addresses and VLAD CIDs with blake3, and with
+SHA2-512 under the `fips` build. The two forms are disjoint on the
+wire, and each form keys to its position: a genesis entry that carries
+a CID and a later entry that carries a full VLAD reject alike. The
+carried CID of a later entry must equal the CID the rule mints over the
+pinned genesis VLAD, and a carried CID whose digest rides another codec
+than the rule rejects even where its bytes name the same VLAD. The
+readable JSON names the forms with their fields: the `vlad` field
+carries the VLAD at the genesis, and the `vlad_cid` field carries the
+CID above it.
+
+The genesis entry also stages the identity commit beside the VLAD: the
+proofs map carries the commit bytes at the proof name `vlad`, and no
+entry above the genesis re-carries them. The commit is the combined
+`Multisig` whose digest the genesis VLAD carries, and [The VLAD
+specification][9] defines the commit check that binds the two.
 
 The proofs map of an entry carries at most 256 proofs. The builder
 counts the proof names the schedule requires before it signs, the
@@ -380,18 +403,25 @@ name of the link's target codec; and `hash`, the struct of the
 multihash over the target, whose `codec` names the hash codec and
 whose `hash` carries the digest as a multibase string. Both link
 positions of the vector below carry the null link struct, with the
-`identity` target codec and the null multihash behind it. The readable
+`identity` target codec and the null multihash behind it. The vector's
+entry carries the full VLAD in its `vlad` field: the
+`message` as a multibase string, and the `commit` struct, whose `codec`
+names the digest codec and whose `hash` carries the digest as a
+multibase string. The readable
 wire test of the released `provenance-log` pins the readable form of a
 store-only entry over the null links at
-`tests/serde_multiformats_readable.rs:29`, copied byte for byte:
+`tests/serde_multiformats_readable.rs:30`, copied byte for byte:
 
 ```text
-const EXPECTED_ENTRY_JSON: &str = r##"{"version":8,"vlad":{"multisig":{"codec":"identity","message":"f00","attributes":[]}},"prev":{"version":1,"encoding":"identity","hash":{"codec":"identity","hash":"f00"}},"lipmaa":{"version":1,"encoding":"identity","hash":{"codec":"identity","hash":"f00"}},"seqno":0,"ops":[{"Update":{"path":"/one","value":{"Str":"one"}}}],"locks":[{"path":"/","container":{"purpose":"event-authorization","family":"signature","public_values":[{"bytes":"zL"},{"reference":"/proofs/entry"},{"bytes":"zCSjSaz4"},{"reference":"/entry"},{"bytes":"z3BKX6hjk68ubGCCo6"},{"reference":"/keys/recovery"},{"reference":"/keys/primary"},{"reference":"signer"}],"verifier":"zBWG8w7iLK824QZdWfDLE6xT1AJq","prover":"z8fNdhVVgxKqRiK83"}}],"proofs":{"entry":"z2HVrfCHw7nz4PiwxxM1E45sgib9UY58NW6E"}}"##;
+const EXPECTED_ENTRY_JSON: &str = r##"{"version":9,"vlad":{"message":"bp2aybqigiiaaacaaaejqcdjpobzg633gomxwk3tuoj4qablfnz2he6ibayxwk3tuoj4qaddtnftw4llnmvzxgylhmuaq4l3lmv4xgl3smvrw65tfoj4qcdjpnnsxs4zpobzgs3lboj4qcbttnftw4zlsbuaacaacaabqkaaeaybqgaafbyaqabqoa4aaeaadauaaibqaa4ea","commit":{"codec":"blake3","hash":"f400989fc5af39b179fc8c86f1cb21f289c8e696b82c1ef1be612942d52241d1f37ee65b7588e5b5340f2ae31839e5fddcd06975a96350e6a38611c8860dc0d7347"}},"prev":{"version":1,"encoding":"identity","hash":{"codec":"identity","hash":"f00"}},"lipmaa":{"version":1,"encoding":"identity","hash":{"codec":"identity","hash":"f00"}},"seqno":0,"ops":[{"Update":{"path":"/one","value":{"Str":"one"}}}],"locks":[{"path":"/","container":{"purpose":"event-authorization","family":"signature","public_values":[{"bytes":"zL"},{"reference":"/proofs/entry"},{"bytes":"zCSjSaz4"},{"reference":"/entry"},{"bytes":"z3BKX6hjk68ubGCCo6"},{"reference":"/keys/recovery"},{"reference":"/keys/primary"},{"reference":"signer"}],"verifier":"zBWG8w7iLK824QZdWfDLE6xT1AJq","prover":"z8fNdhVVgxKqRiK83"}}],"proofs":{"entry":"z2HVrfCHw7nz4PiwxxM1E45sgib9UY58NW6E"}}"##;
 ```
 
-The vector shows the readable entry end to end: the wire version `8`,
-the VLAD, the two null links, the sequence number, the ops, the
-binding list, and the proofs map.
+The vector shows the readable entry end to end: the wire version `9`,
+the VLAD with its message and its commit digest, the two null links,
+the sequence number, the ops, the binding list, and the proofs map.
+The `fips` build pins the same vector at
+`tests/serde_multiformats_readable.rs:37`, with the digest the build
+serves.
 
 The foot of the log is the address of its first entry, and the head is
 the address of its most recent entry. Both carry the link form. The
@@ -626,7 +656,7 @@ a reserved name or its subtree. Their values come from the entry.
 | Name | Read value |
 |------|------------|
 | `/version` | The entry version. |
-| `/vlad` | The VLAD of the log. |
+| `/vlad` | The CID of the VLAD of the log. |
 | `/prev` | The previous link. |
 | `/lipmaa` | The lipmaa link. |
 | `/seqno` | The sequence number, as the varuint of its integer. |
@@ -964,7 +994,9 @@ leaf state the entry's proof would consume.
 
 A producer builds an entry in this order:
 
-1. Stage the entry body: the version, the VLAD, the links, the sequence
+1. Stage the entry body: the version, the VLAD slot — the genesis
+   entry stages the full VLAD, a later entry stages the CID of the
+   VLAD — the links, the sequence
    number, the ops, and the binding list. The proofs map is empty.
 2. For each op target whose collection carries a binding other than the
    binding at `/`, run the prover of that binding's lock on the op, and
@@ -1017,8 +1049,9 @@ genesis entry. Its purpose is `EventAuthorization`, and its family is
 entry proof. Its one dynamic public value is the ephemeral public key
 bytes, so a builder function makes the lock of each genesis ceremony.
 The container is verifier-only: it carries no prover transcript, and
-the combined signature of the VLAD over the canonical container bytes
-is the native check of the log verification.
+the combined signature over the canonical container bytes — the
+identity commit whose digest the VLAD carries — is the native check of
+the log verification.
 
 ```text
 public values:
@@ -1045,10 +1078,13 @@ verifier transcript:
    public key. It is the first check of the run, so a pass pushes
    `Success(0)` and stops the run. A fail pushes `Failed`, and the run
    ends without a pass.
-2. The combined commit of the VLAD is no instruction of the run: the
+2. The identity commit of the VLAD is no instruction of the run: the
    log verification reads the container bytes out of the VLAD's
    message, holds the container to the canonical form of this listing
-   byte for byte, and checks the combined signature against the
+   byte for byte, binds the commit the genesis entry stages at the
+   proof name `vlad` to the VLAD — the commit embeds the container
+   bytes and digests to the VLAD's commit digest — and checks the
+   combined signature against the
    ephemeral key of public value 1, before the run resolves. A
    container that carries a prover transcript rejects at the same
    step, and a combined signature that fails rejects the entry.
@@ -1246,10 +1282,11 @@ accepted entry, from the foot to the head. It builds the proposed state
 from a copy of the committed state and the ops of the proposed entry.
 Then it verifies the proposed entry in this order:
 
-1. **Decode the entry.** The entry carries the wire version `8`, the
-   CID links, the VLAD, the op frames, the binding list in ascending
+1. **Decode the entry.** The entry carries the wire version `9`, the
+   CID links, the VLAD slot — the full VLAD at the genesis, the CID of
+   the VLAD above it — the op frames, the binding list in ascending
    path order, the proof data at or under the proof cap of 256, and no
-   wire version earlier than `8`. The decode takes the canonical form
+   wire version earlier than `9`. The decode takes the canonical form
    alone: entries, logs, and keys reject trailing bytes, and the
    canonical form is the only form, so `encode(decode(x)) == x` holds
    for every decoded value; the log decode requires the ascending link
@@ -1270,9 +1307,13 @@ Then it verifies the proposed entry in this order:
 3. **Run the entry-authorization run.** The binding at `/` of the
    governing list runs over the entire entry, with the proof `entry`.
    The run MUST return `Verified(Some(pass))`. For a genesis entry,
-   the log checks the VLAD first: it decodes the genesis lock out of
-   the VLAD's message, and it verifies the combined signature of the
-   VLAD with the ephemeral key that the canonical container carries.
+   the log checks the VLAD first: it binds the commit the entry
+   stages at the proof name `vlad` to the VLAD — the commit embeds
+   the VLAD's message byte for byte and digests to the VLAD's commit
+   digest — and it verifies the combined signature of the commit
+   with the ephemeral key that the canonical container carries. For a
+   later entry, the slot must carry the CID the rule mints over the
+   pinned genesis VLAD.
    Then genesis validation runs that lock over the genesis entry, with
    the proof `entry`.
 4. **Run the op and binding runs.** The entry-authorization run goes
@@ -1438,10 +1479,13 @@ aborted ceremony publishes nothing.
    index is past zero, reject the ceremony.
 3. Make the genesis lock of [The Genesis Lock](#the-genesis-lock) with the
    ephemeral public key as its one dynamic bytes value.
-4. Sign the canonical container bytes of the genesis lock with leaf 0,
-   as the combined signature of the VLAD. The message of the VLAD is
+4. Sign the canonical container bytes of the genesis lock with leaf 0:
+   the signature is the identity commit. Build the VLAD. The message
+   of the VLAD is
    the verifier-only container bytes, and `vlad.message()` is the
-   genesis lock. The VLAD carries no prover transcript: the prover
+   genesis lock; the commit digest of the VLAD is the multihash of
+   the commit's canonical bytes under the log's digest rule. The VLAD
+   carries no prover transcript: the prover
    twin of the ceremony stays local.
 5. Stage the genesis entry body:
    - the VLAD
@@ -1465,9 +1509,10 @@ aborted ceremony publishes nothing.
 7. Run the prover transcript of the local prover lock, the twin of
    [The Genesis Lock](#the-genesis-lock) whose value table appends the
    `signer` name after the shared values. Its `sign` uses leaf 1 of the
-   ephemeral key and stores the proof at `/proofs/entry`. The proofs
-   map of the entry holds exactly three proofs: `entry`,
-   `op/0/lock/1`, and `op/1/lock/1`.
+   ephemeral key and stores the proof at `/proofs/entry`. Stage the
+   identity commit of step 4 as the proof `vlad`. The proofs
+   map of the entry holds exactly four proofs: `entry`,
+   `op/0/lock/1`, `op/1/lock/1`, and `vlad`.
 8. Zeroize the ephemeral secret after the second signature. The secret is
    never persisted, and no ephemeral successor leaves the ceremony.
 9. Validate the entry through [Verification of an

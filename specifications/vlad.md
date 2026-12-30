@@ -1,5 +1,5 @@
 # Very Long-Lived Address (VLAD) Specification
-**Version: 1.5.0** \
+**Version: 1.6.0** \
 **Status: Stable** \
 © 2024–2026 Cryptid Technologies, Inc.
 
@@ -154,6 +154,19 @@ Version 1.5.0 amends the wire form, the commit binding, and the CID:
   carries the CID in the VLAD slot of every entry above the genesis.
 
 This release has no compatibility path.
+
+Version 1.6.0 amends the commit gates and the verification path:
+
+- Under the `pqc` build profile, the commit gate of `check_commit`
+  holds the signature codec of the commit to the allowlist and the
+  commit depth to `1` — the Lamport² form — before the digest
+  comparison, and the key gate of `verify` holds the key codec to the
+  allowlist behind it. Every gate rejects with `KeyNotAllowed`.
+- `Vlad::validate` runs the structural checks alone and applies no
+  allowlist: the decode and the validation stay permissive, and the
+  commit check, the verify path, and the builder reject on the gates.
+
+The wire form is unchanged.
 
 ### [Normative References](#normative-references)
 
@@ -319,8 +332,10 @@ commit, and rejects in this order:
    VLAD's message byte for byte. A mismatch rejects with
    `MessageMismatch` before any digest work.
 5. Under the `pqc` build profile, the allowlist gates the signature
-   codec of the commit before the digest comparison. A codec outside
-   the allowlist rejects with `KeyNotAllowed`.
+   codec of the commit before the digest comparison, and the commit
+   depth MUST be `1` — the Lamport² form. A codec outside the
+   allowlist, and an allowed codec from a deeper tree, both reject
+   with `KeyNotAllowed`.
 6. The digest check: the canonical multiformats bytes of the commit
    hash to the VLAD's commit digest under the digest's own codec. A
    mismatch rejects with `CommitMismatch`.
@@ -336,7 +351,10 @@ A published log runs the public path alone.
 `check_commit` first, then pins the signature codec of the commit to
 the signature codec the key verifies — a mismatch rejects with
 `CodecMismatch` — and verifies the commit's signature over the
-container message with `mk`. The verifier holds the public key the
+container message with `mk`. Under the `pqc` build profile,
+`check_commit` gates the signature codec of the commit and the commit
+depth, and `verify` gates the key codec behind it; both gates reject
+with `KeyNotAllowed`. The verifier holds the public key the
 first-lock container carries; the genesis ceremony destroyed the
 private one.
 
@@ -488,8 +506,8 @@ codec rejects with `KeyNotAllowed`, and a signature of an allowed
 codec from a deeper tree rejects the same way. The decode stays
 permissive in both build profiles: the wire form runs the structural
 checks alone, so a VLAD whose signature rides a codec the allowlist
-refuses still decodes, and `Vlad::validate`, `Vlad::verify`, and the
-builder reject on the checks.
+refuses still decodes, and `Vlad::check_commit`, `Vlad::verify`, and
+the builder reject on the checks.
 
 The reference builder refuses the stateful key codecs on the stateless
 path. The merkle-Lamport keys and the XMSS keys consume one leaf per
